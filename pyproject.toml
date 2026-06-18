@@ -1,0 +1,123 @@
+[project]
+name = "Stenciler"
+version = "0.1.0"
+description = ""
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "anime-speaker-embedding",
+    "fastapi",
+    "fireredvad>=0.0.2",
+    "librosa>=0.11.0",
+    "pyloudnorm",
+    "soundfile",
+    "umap-learn",
+    "uvicorn[standard]",
+    "uvloop; sys_platform != 'win32'",
+    # PyTorch 関連
+    ## PyTorch のバリアントは tool.uv.sources で torch / torchaudio のソース指定で固定している
+    "torch>=2.9.1,<2.10.0",
+    "torchaudio>=2.9.1,<2.10.0",
+    # torchcodec 0.11.0 は .so が CUDA ランタイムに直リンクされており、
+    # CUDA ライブラリが LD_LIBRARY_PATH にないと音声デコードすらできなくなるバグがある (pytorch/torchcodec#1309)
+    ## torchaudio 2.9 が torchcodec をデフォルトバックエンドとして使うため、torchaudio.save/load に影響する
+    ## 0.9.1 は CUDA 非依存で正常に動作するためこのバージョンに固定する
+    "torchcodec>=0.9.1,<0.10.0",
+    # ONNX Runtime 関連
+    "onnxruntime<1.27.0; (sys_platform != 'linux' or platform_machine != 'x86_64') and sys_platform != 'win32'",
+    "onnxruntime-directml<1.27.0; sys_platform == 'win32'",
+    "onnxruntime-gpu<1.27.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    # 開発関連ツール
+    ## 比較的サイズが小さいため本体に含める
+    "coverage[toml]>=6.5",
+    "pytest",
+    "pyright",
+    "ruff",
+    "scipy",
+    "taskipy",
+]
+
+# タスクランナー
+[tool.taskipy.tasks]
+serve = "python -m stenciler"
+dev = "python -m stenciler --reload"
+lint = "ruff check --fix . ; pyright"
+format = "ruff format ."
+typecheck = "pyright"
+
+[tool.uv.sources]
+# torch / torchaudio のソース指定
+# Windows x64・Linux x64: CUDA 12.8 版
+# macOS・その他: PyPI から CPU 版
+torch = [
+    { index = "pytorch-cu128", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or sys_platform == 'win32'" },
+]
+torchaudio = [
+    { index = "pytorch-cu128", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or sys_platform == 'win32'" },
+]
+
+# PyTorch の CUDA 12.8 版のパッケージインデックス
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.ruff]
+# 1行の長さを最大120文字に設定
+line-length = 120
+# インデントの幅を4スペースに設定
+indent-width = 4
+# Python 3.13 を利用する
+target-version = "py313"
+# stenciler-client/ ディレクトリは対象から除外する
+extend-exclude = ["stenciler-client/"]
+
+[tool.ruff.lint]
+# flake8, pycodestyle, pyupgrade, isort, Ruff 固有のルールを使う
+select = ["F", "E", "W", "UP", "I", "RUF"]
+ignore = [
+    "E501",    # 1行の長さを超えている場合の警告を抑制
+    "E731",    # Do not assign a `lambda` expression, use a `def` を抑制
+    "RUF001",  # 全角記号など `ambiguous unicode character` も使いたいため
+    "RUF002",  # 全角記号など `ambiguous unicode character` も使いたいため
+    "RUF003",  # 全角記号など `ambiguous unicode character` も使いたいため
+]
+
+[tool.ruff.lint.isort]
+# インポートブロックの後に2行空ける
+lines-after-imports = 2
+
+[tool.ruff.format]
+# シングルクオートを使う
+quote-style = "single"
+# インデントにはスペースを使う
+indent-style = "space"
+
+[tool.pyright]
+# Python バージョンを指定
+pythonVersion = "3.13"
+# Pyright 実行時に server/.venv/ を確実に参照させる
+# この設定によりエディタ以外の環境から Pyright を実行した際も仮想環境の依存関係を確実に解決できる
+venvPath = "."
+venv = ".venv"
+# TypeCheckingMode を strict に設定（VSCode の設定と同等）
+typeCheckingMode = "strict"
+# プロジェクトルートを指定
+pythonPlatform = "All"
+# 除外するパス
+exclude = [
+    "**/node_modules",
+    "**/__pycache__",
+    "**/.*",
+    "**/.venv",
+]
+# VSCode の settings.json の diagnosticSeverityOverrides に対応する設定
+reportConstantRedefinition = "none"
+reportDeprecated = "warning"
+reportMissingTypeStubs = "none"
+reportPrivateImportUsage = "none"
+reportUnnecessaryComparison = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUntypedFunctionDecorator = "none"
+reportUnusedFunction = "none"
