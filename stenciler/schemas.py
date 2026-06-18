@@ -8,8 +8,8 @@ class VADSegment(BaseModel):
     FireRedVAD で検出した発話区間。
     """
 
-    startSec: Annotated[float, Field(ge=0.0, description='開始時刻')]
-    endSec: Annotated[float, Field(ge=0.0, description='終了時刻')]
+    start_sec: Annotated[float, Field(ge=0.0, description='開始時刻')]
+    end_sec: Annotated[float, Field(ge=0.0, description='終了時刻')]
     confidence: Annotated[float, Field(ge=0.0, le=1.0, description='信頼度')]
 
 
@@ -18,9 +18,9 @@ class RegionPayload(BaseModel):
     話者に紐づく選択範囲。
     """
 
-    speakerId: Annotated[str, Field(min_length=1, description='話者 ID')]
-    startSec: Annotated[float, Field(ge=0.0, description='開始時刻')]
-    endSec: Annotated[float, Field(ge=0.0, description='終了時刻')]
+    speaker_id: Annotated[str, Field(min_length=1, description='話者 ID')]
+    start_sec: Annotated[float, Field(ge=0.0, description='開始時刻')]
+    end_sec: Annotated[float, Field(ge=0.0, description='終了時刻')]
 
 
 class ClusterResponse(BaseModel):
@@ -28,7 +28,7 @@ class ClusterResponse(BaseModel):
     話者ごとに自動提案された選択範囲。
     """
 
-    regionsBySpeaker: Annotated[
+    regions_by_speaker: Annotated[
         dict[str, list[RegionPayload]],
         Field(description='話者 ID ごとの自動提案区間'),
     ]

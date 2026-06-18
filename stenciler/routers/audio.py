@@ -172,8 +172,8 @@ def _RunFireRedVAD(audio: NDArray[np.float32], sample_rate: int) -> list[VADSegm
 
     segments = [
         VADSegment(
-            startSec=float(start_sec),
-            endSec=float(end_sec),
+            start_sec=float(start_sec),
+            end_sec=float(end_sec),
             confidence=1.0,
         )
         for start_sec, end_sec in timestamps
@@ -235,9 +235,9 @@ def _TrimLongSilences(
     cursor_sec = 0.0
     duration_sec = len(audio) / sample_rate
 
-    for segment in sorted(segments, key=lambda item: item.startSec):
+    for segment in sorted(segments, key=lambda item: item.start_sec):
         gap_start_sec = cursor_sec
-        gap_end_sec = min(segment.startSec, duration_sec)
+        gap_end_sec = min(segment.start_sec, duration_sec)
         gap_duration_sec = gap_end_sec - gap_start_sec
 
         # 長い無音だけを短縮し、短い間はアノテーション時の文脈としてそのまま残す
@@ -259,8 +259,8 @@ def _TrimLongSilences(
         else:
             keep_ranges.append((gap_start_sec, gap_end_sec))
 
-        keep_ranges.append((max(segment.startSec, 0.0), min(segment.endSec, duration_sec)))
-        cursor_sec = max(cursor_sec, segment.endSec)
+        keep_ranges.append((max(segment.start_sec, 0.0), min(segment.end_sec, duration_sec)))
+        cursor_sec = max(cursor_sec, segment.end_sec)
 
     # 最終発話以降の長い余白も同じ規則で扱う
     if cursor_sec < duration_sec:
@@ -510,7 +510,7 @@ async def PreprocessAPI(
 async def ClusterAPI(
     audio: Annotated[UploadFile, File(description='クラスタリング対象の音声ファイル')],
     regions: Annotated[str, Form(description='既存選択範囲 JSON')],
-    vadSegments: Annotated[str, Form(description='VAD 区間 JSON')],
+    vad_segments: Annotated[str, Form(description='VAD 区間 JSON')],
 ) -> ClusterResponse:
     """
     anime-speaker-embedding VA 版で話者ごとの自動選択範囲を提案します。<br>
@@ -519,7 +519,7 @@ async def ClusterAPI(
     Args:
         audio (UploadFile): 音声ファイル
         regions (str): 既存選択範囲 JSON
-        vadSegments (str): VAD 区間 JSON
+        vad_segments (str): VAD 区間 JSON
 
     Returns:
         ClusterResponse: 話者ごとの自動提案区間
@@ -527,7 +527,7 @@ async def ClusterAPI(
 
     try:
         region_payloads = [RegionPayload.model_validate(item) for item in _ParseJSONListForm(regions, 'regions')]
-        vad_payloads = [VADSegment.model_validate(item) for item in _ParseJSONListForm(vadSegments, 'vadSegments')]
+        vad_payloads = [VADSegment.model_validate(item) for item in _ParseJSONListForm(vad_segments, 'vad_segments')]
 
         if len(region_payloads) == 0:
             raise HTTPException(
@@ -540,10 +540,10 @@ async def ClusterAPI(
 
         anchors_by_speaker: dict[str, list[NDArray[np.float32]]] = {}
         for region in region_payloads:
-            if region.endSec <= region.startSec:
+            if region.end_sec <= region.start_sec:
                 continue
-            anchors_by_speaker.setdefault(region.speakerId, []).append(
-                _ExtractEmbedding(decision_audio, region.startSec, region.endSec)
+            anchors_by_speaker.setdefault(region.speaker_id, []).append(
+                _ExtractEmbedding(decision_audio, region.start_sec, region.end_sec)
             )
 
         if len(anchors_by_speaker) == 0:
@@ -559,10 +559,10 @@ async def ClusterAPI(
         regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in centroids_by_speaker}
 
         for segment in vad_payloads:
-            if segment.endSec <= segment.startSec:
+            if segment.end_sec <= segment.start_sec:
                 continue
 
-            segment_embedding = _ExtractEmbedding(decision_audio, segment.startSec, segment.endSec)
+            segment_embedding = _ExtractEmbedding(decision_audio, segment.start_sec, segment.end_sec)
             best_speaker_id: str | None = None
             best_cosine = -1.0
 
@@ -577,14 +577,14 @@ async def ClusterAPI(
             if best_speaker_id is not None and best_cosine >= CLUSTER_ASSIGN_MIN_COSINE:
                 regions_by_speaker[best_speaker_id].append(
                     RegionPayload(
-                        speakerId=best_speaker_id,
-                        startSec=segment.startSec,
-                        endSec=segment.endSec,
+                        speaker_id=best_speaker_id,
+                        start_sec=segment.start_sec,
+                        end_sec=segment.end_sec,
                     )
                 )
 
         logging.info(f'Cluster completed. speakers: {len(regions_by_speaker)}')
-        return ClusterResponse(regionsBySpeaker=regions_by_speaker)
+        return ClusterResponse(regions_by_speaker=regions_by_speaker)
     except HTTPException:
         raise
     except ValidationError as ex:
