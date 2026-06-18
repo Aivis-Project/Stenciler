@@ -3,9 +3,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from stenciler.constants import VERSION
+from stenciler.constants import CLIENT_DIR, VERSION
+from stenciler.routers import audio
 
 
 @asynccontextmanager
@@ -39,7 +41,7 @@ app = FastAPI(
 )
 
 # ルーターを登録
-# TODO: app.include_router(example.router) のように登録
+app.include_router(audio.router)
 
 # 拡張子と MIME タイプの対照表を上書きする
 ## StaticFiles の内部動作は mimetypes.guess_type() の挙動に応じて変化する
@@ -118,4 +120,42 @@ async def ExceptionHandler(request: Request, exc: Exception):
     return JSONResponse(
         {'detail': f'Oops! {type(exc).__name__} did something. There goes a rainbow...'},
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
+
+
+# ビルド済みフロントエンドの静的ファイルを配信する
+## `/api` 以外は Remix の CSR ルートへ任せるため、最後に catch-all を登録する
+assets_dir = CLIENT_DIR / 'assets'
+if assets_dir.exists() is True:
+    app.mount('/assets', StaticFiles(directory=assets_dir), name='assets')
+
+
+@app.get('/{path:path}', include_in_schema=False)
+async def ClientAppAPI(path: str):
+    """
+    ビルド済みフロントエンドを配信する。
+
+    Args:
+        path (str): リクエストされたパス
+
+    Returns:
+        FileResponse | JSONResponse: フロントエンド HTML または未ビルド時のエラー
+    """
+
+    index_path = CLIENT_DIR / 'index.html'
+
+    # 未定義 API はフロントエンドへ流さず、API クライアントが扱いやすい JSON 404 を返す
+    if path.startswith('api') is True:
+        return JSONResponse(
+            {'detail': 'API endpoint was not found.'},
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    # 本番配信時は Remix CSR の入口である index.html を返す
+    if index_path.exists() is True:
+        return FileResponse(index_path)
+
+    return JSONResponse(
+        {'detail': 'Client build was not found. Run yarn build in stenciler-client first.'},
+        status_code=status.HTTP_404_NOT_FOUND,
     )
