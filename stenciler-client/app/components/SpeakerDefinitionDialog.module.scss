@@ -1,0 +1,180 @@
+.speaker-definition-dialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.speaker-definition-dialog__section-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.speaker-definition-dialog__section-title {
+    color: rgb(var(--text-normal));
+    font-size: 0.875rem;
+    font-weight: 700;
+}
+
+.speaker-definition-dialog__section-caption {
+    color: rgb(var(--text-placeholder));
+    font-size: 0.75rem;
+}
+
+.speaker-definition-dialog__list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.speaker-definition-dialog__card {
+    display: flex;
+    align-items: stretch;
+    overflow: hidden;
+    border: 1px solid rgb(var(--color-border));
+    border-radius: 10px;
+    background: rgb(var(--background-light));
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+
+.speaker-definition-dialog__card--dragging {
+    border-color: rgb(var(--color-primary));
+    box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+    opacity: 0.92;
+}
+
+.speaker-definition-dialog__card-accent {
+    flex-shrink: 0;
+    width: 4px;
+}
+
+.speaker-definition-dialog__drag-handle {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    color: rgb(var(--text-placeholder));
+    cursor: grab;
+    touch-action: none;
+    transition: color 0.15s ease, background-color 0.15s ease;
+
+    &:hover {
+        background: rgb(var(--background-light-hover));
+        color: rgb(var(--text-light));
+    }
+
+    &:active {
+        cursor: grabbing;
+    }
+}
+
+.speaker-definition-dialog__card-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    padding: 12px 12px 12px 8px;
+}
+
+.speaker-definition-dialog__card-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.speaker-definition-dialog__index-badge {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgb(var(--background-normal));
+    color: rgb(var(--text-placeholder));
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+.speaker-definition-dialog__name-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.speaker-definition-dialog__delete-button {
+    flex-shrink: 0;
+}
+
+.speaker-definition-dialog__color-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-left: 38px;
+}
+
+.speaker-definition-dialog__color-swatch {
+    position: relative;
+    width: 28px;
+    height: 28px;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+
+    &:hover {
+        transform: scale(1.06);
+    }
+}
+
+.speaker-definition-dialog__color-swatch--selected {
+    border-color: rgb(var(--color-highlight));
+    box-shadow: 0 0 0 1px rgb(var(--background-light)), 0 0 0 3px rgb(var(--color-primary) / 35%);
+}
+
+.speaker-definition-dialog__color-check {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgb(var(--background-dark));
+    filter: drop-shadow(0 1px 1px rgb(255 255 255 / 35%));
+}
+
+.speaker-definition-dialog__add-card {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    padding: 14px 16px;
+    border: 1px dashed rgb(var(--color-border-light));
+    border-radius: 10px;
+    background: rgb(var(--background-normal) / 55%);
+    color: rgb(var(--text-light));
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+
+    &:hover {
+        border-color: rgb(var(--color-primary));
+        background: rgb(var(--color-primary) / 8%);
+        color: rgb(var(--text-normal));
+    }
+}
+
+.speaker-definition-dialog__add-card-icon {
+    color: rgb(var(--color-primary));
+}
+
+.speaker-definition-dialog__empty {
+    padding: 28px 16px;
+    border: 1px dashed rgb(var(--color-border));
+    border-radius: 10px;
+    color: rgb(var(--text-placeholder));
+    font-size: 0.875rem;
+    line-height: 1.7;
+    text-align: center;
+}

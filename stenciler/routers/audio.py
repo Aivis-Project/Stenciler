@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import struct
+import subprocess
+import tempfile
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +15,7 @@ import numpy as np
 import pyloudnorm as pyln
 import soundfile as sf
 import torch
+import torchaudio
 from anime_speaker_embedding import AnimeSpeakerEmbedding
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
