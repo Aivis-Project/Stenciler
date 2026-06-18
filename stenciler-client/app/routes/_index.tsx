@@ -2052,9 +2052,9 @@ export default function Index() {
 
             {isLoadingProject.value === true && (
                 <div className="fixed inset-0 z-40 flex items-center justify-center bg-app-dark/70 backdrop-blur">
-                    <div className="rounded-lg border border-app-light bg-app-light px-6 py-5 shadow-card">
-                        <Icon icon="solar:refresh-bold" width={28} className="animate-spin text-app-primary" />
-                        <span className="ml-3">音声と FireRedVAD 結果を読み込んでいます</span>
+                    <div className="flex items-center gap-3 rounded-lg border border-app-light bg-app-light px-6 py-5 shadow-card">
+                        <Icon icon="solar:refresh-bold" width={28} className="shrink-0 animate-spin text-app-primary" />
+                        <span>音声と FireRedVAD 結果を読み込んでいます</span>
                     </div>
                 </div>
             )}
