@@ -1,0 +1,194 @@
+import { REGION_MIN_LENGTH_SEC } from '~/constants';
+import {
+    activeKeyRegions,
+    durationSec,
+    isPlaying,
+    orderedSpeakers,
+    playheadSec,
+    regions,
+    selectedRegionId,
+} from '~/stores/editor';
+import Utils from '~/utils';
+import { pushHistory } from '~/utils/history';
+import { snapSecond } from '~/utils/snapping';
+
+import type { ActiveKeyRegion, Region } from '~/types';
+
+
+/** リージョン ID を生成する (フロント内部用) */
+export function createRegionId(): string {
+    return `region-${Utils.createUUID()}`;
+}
+
+
+/**
+ * リージョンを与えた範囲で新規追加する。
+ * 同一話者の既存リージョンと重なる範囲があれば、その重なり部分を新規優先で除外する
+ *
+ * @param speakerId 追加先の話者 ID
+ * @param startSec 開始秒
+ * @param endSec 終了秒
+ * @param applySnap スナップ吸着を適用するか (Push-to-talk の確定はスナップする)
+ */
+export function addRegion(speakerId: string, startSec: number, endSec: number, applySnap = true): void {
+    const rawStart = Math.min(startSec, endSec);
+    const rawEnd = Math.max(startSec, endSec);
+    const normalizedStart = Math.min(durationSec.value, Math.max(0, applySnap ? snapSecond(rawStart) : rawStart));
+    const normalizedEnd = Math.min(durationSec.value, Math.max(0, applySnap ? snapSecond(rawEnd) : rawEnd));
+    if (normalizedEnd - normalizedStart < REGION_MIN_LENGTH_SEC) {
+        return;
+    }
+
+    pushHistory();
+    const region: Region = {
+        id: createRegionId(),
+        speakerId,
+        startSec: Number(normalizedStart.toFixed(3)),
+        endSec: Number(normalizedEnd.toFixed(3)),
+    };
+    // 同一話者の重複は不許可なので、新規優先で重なる範囲を持つ既存リージョンを除外する
+    regions.value = [
+        ...regions.value.filter((item) => (
+            item.speakerId !== speakerId
+            || item.endSec <= region.startSec
+            || item.startSec >= region.endSec
+        )),
+        region,
+    ].sort((a, b) => a.startSec - b.startSec);
+    selectedRegionId.value = region.id;
+}
+
+
+/**
+ * 既存リージョンの両端を新しい値に書き換える。
+ * リサイズ / 移動の確定時に呼ぶ。重複排除は呼び出し側でやる
+ *
+ * @param regionId 対象リージョン ID
+ * @param startSec 新しい開始秒
+ * @param endSec 新しい終了秒
+ * @param withHistory 履歴に積むか (ドラッグ中の中間更新では false にする)
+ */
+export function updateRegionRange(regionId: string, startSec: number, endSec: number, withHistory = true): void {
+    const normalizedStart = Math.min(durationSec.value, Math.max(0, Math.min(startSec, endSec)));
+    const normalizedEnd = Math.min(durationSec.value, Math.max(0, Math.max(startSec, endSec)));
+    if (normalizedEnd - normalizedStart < REGION_MIN_LENGTH_SEC) {
+        return;
+    }
+    if (withHistory === true) {
+        pushHistory();
+    }
+    regions.value = regions.value.map((region) => (
+        region.id === regionId
+            ? { ...region, startSec: Number(normalizedStart.toFixed(3)), endSec: Number(normalizedEnd.toFixed(3)) }
+            : region
+    ));
+}
+
+
+/**
+ * 選択中のリージョンを削除する。
+ * 何も選択されていなければ何もしない
+ */
+export function deleteSelectedRegion(): void {
+    const id = selectedRegionId.value;
+    if (id === null) {
+        return;
+    }
+    deleteRegion(id);
+}
+
+
+/**
+ * 指定リージョンを削除する。
+ */
+export function deleteRegion(regionId: string): void {
+    pushHistory();
+    regions.value = regions.value.filter((region) => region.id !== regionId);
+    if (selectedRegionId.value === regionId) {
+        selectedRegionId.value = null;
+    }
+}
+
+
+/**
+ * Push-to-talk: 数字キー押下開始時の処理。
+ * 再生中のみ動作する (停止中に押しても無視)。同一話者の重複は新規優先で除外する
+ */
+export function beginPushToTalk(key: string): void {
+    const index = Number(key) - 1;
+    const speaker = orderedSpeakers.value[index];
+    if (speaker === undefined || isPlaying.value === false) {
+        return;
+    }
+    if (activeKeyRegions.value[key] !== undefined) {
+        return;
+    }
+
+    pushHistory();
+    const regionId = createRegionId();
+    const startSec = playheadSec.value;
+    // 押し始めた瞬間に再生位置がリージョンの内側にあった場合は、そのリージョンを除去して上書きする
+    regions.value = [
+        ...regions.value.filter((region) => (
+            region.speakerId !== speaker.id
+            || !(startSec >= region.startSec && startSec <= region.endSec)
+        )),
+        { id: regionId, speakerId: speaker.id, startSec, endSec: startSec },
+    ];
+    activeKeyRegions.value = {
+        ...activeKeyRegions.value,
+        [key]: { speakerId: speaker.id, regionId, startSec },
+    };
+    selectedRegionId.value = regionId;
+}
+
+
+/**
+ * Push-to-talk: 数字キーを離した時の処理。
+ * 確定時にスナップを掛け、同一話者の重複を最終的に除去する
+ */
+export function endPushToTalk(key: string): void {
+    const active = activeKeyRegions.value[key];
+    if (active === undefined) {
+        return;
+    }
+
+    const endSec = Math.max(active.startSec, playheadSec.value);
+    const finalEndSec = Number(snapSecond(endSec).toFixed(3));
+    regions.value = regions.value
+        .map((region) => (
+            region.id === active.regionId
+                ? { ...region, endSec: finalEndSec }
+                : region
+        ))
+        .filter((region) => {
+            // push-to-talk は再生中に終端が伸びるため、確定後に同一話者の重複をまとめて取り除く
+            if (region.endSec - region.startSec < REGION_MIN_LENGTH_SEC) {
+                return false;
+            }
+            if (region.id === active.regionId || region.speakerId !== active.speakerId) {
+                return true;
+            }
+            return region.endSec <= active.startSec || region.startSec >= finalEndSec;
+        });
+
+    const nextActive = { ...activeKeyRegions.value };
+    delete nextActive[key];
+    activeKeyRegions.value = nextActive;
+}
+
+
+/**
+ * PTT のリージョン終端を再生中に伸ばす。
+ * 再生 tick から呼ばれ、UI のリアルタイム更新用
+ */
+export function extendActivePttRegions(toSec: number): void {
+    const active = activeKeyRegions.value;
+    if (Object.keys(active).length === 0) {
+        return;
+    }
+    const activeIds = new Set(Object.values(active).map((entry: ActiveKeyRegion) => entry.regionId));
+    regions.value = regions.value.map((region) => (
+        activeIds.has(region.id) ? { ...region, endSec: toSec } : region
+    ));
+}

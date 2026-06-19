@@ -247,7 +247,7 @@ export default function SpeakerDefinitionDialog({
         <Modal size="2xl" isOpen={isOpen} onOpenChange={onOpenChange}>
             <ModalContent>
                 <ModalHeader className="flex flex-col gap-1">
-                    <span>話者定義</span>
+                    <span>話者設定</span>
                     <p className="text-sm font-normal text-app-placeholder">タイムラインに並ぶ話者オブジェクトの名前・色・順序を編集します</p>
                 </ModalHeader>
                 <ModalBody>

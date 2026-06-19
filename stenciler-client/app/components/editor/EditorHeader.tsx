@@ -1,0 +1,147 @@
+import { Button, Switch, Tooltip } from '@heroui/react';
+import { Icon } from '@iconify-icon/react';
+
+import { useSnackbar } from '~/contexts/snackbar';
+import {
+    durationSec,
+    editingSpeakers,
+    isEditorReady,
+    isExportDialogOpen,
+    isPaused,
+    isPlaying,
+    isProjectDirty,
+    isReturnStartDialogOpen,
+    isSaving,
+    isSkipUnselectedEnabled,
+    isSnapEnabled,
+    isSpeakerDialogOpen,
+    historyRedoStack,
+    historyUndoStack,
+    orderedSpeakers,
+    playheadSec,
+} from '~/stores/editor';
+import { formatTime } from '~/utils/format';
+import { redo, undo } from '~/utils/history';
+import { pausePlayback, togglePlayStop } from '~/utils/playback';
+import { saveProject } from '~/utils/project';
+import { returnToStartScreen } from '~/utils/start';
+
+
+/**
+ * エディタ上部のヘッダー。
+ * DAW 流のレイアウト: 左=Undo/Redo, 中央=再生コントロール, 右=保存/出力/戻る/話者設定
+ */
+/** @useSignals */
+export default function EditorHeader() {
+    const { show: showSnackbar } = useSnackbar();
+
+    const openSpeakerDialog = () => {
+        editingSpeakers.value = orderedSpeakers.value.map((speaker) => ({ ...speaker }));
+        isSpeakerDialogOpen.value = true;
+    };
+
+    const onReturnStart = () => {
+        if (isProjectDirty.value === true) {
+            isReturnStartDialogOpen.value = true;
+        } else {
+            returnToStartScreen();
+        }
+    };
+
+    const canUndo = historyUndoStack.value.length > 0;
+    const canRedo = historyRedoStack.value.length > 0;
+
+    return (
+        <header className={[
+            'flex h-[72px] shrink-0 items-center gap-2 border-b border-app bg-app-dark/95 px-3 transition-opacity',
+            isEditorReady.value === false ? 'pointer-events-none opacity-45' : '',
+        ].join(' ')}>
+            {/* ***** 左ブロック: 取り消し系 ***** */}
+            <div className="flex items-center gap-1">
+                <Tooltip content="元に戻す (Ctrl/Cmd+Z)">
+                    <Button isIconOnly variant="flat" isDisabled={canUndo === false} aria-label="元に戻す" onPress={undo}>
+                        <Icon icon="solar:undo-left-bold" width={20} />
+                    </Button>
+                </Tooltip>
+                <Tooltip content="やり直し (Ctrl/Cmd+Shift+Z)">
+                    <Button isIconOnly variant="flat" isDisabled={canRedo === false} aria-label="やり直し" onPress={redo}>
+                        <Icon icon="solar:undo-right-bold" width={20} />
+                    </Button>
+                </Tooltip>
+            </div>
+
+            {/* ***** 中央ブロック: 再生コントロール + 時刻 + スナップ ***** */}
+            <div className="mx-auto flex items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                    <Tooltip content={isPlaying.value === true ? '停止 (Space)' : '再生 (Space)'}>
+                        <Button
+                            isIconOnly
+                            color="primary"
+                            aria-label={isPlaying.value === true ? '停止' : '再生'}
+                            onPress={togglePlayStop}
+                        >
+                            <Icon icon={isPlaying.value === true ? 'solar:stop-bold' : 'solar:play-bold'} width={22} />
+                        </Button>
+                    </Tooltip>
+                    <Tooltip content="一時停止 (Ctrl/Cmd+Space)">
+                        <Button
+                            isIconOnly
+                            variant="flat"
+                            isDisabled={isPlaying.value === false}
+                            aria-label="一時停止"
+                            onPress={pausePlayback}
+                        >
+                            <Icon icon="solar:pause-bold" width={22} />
+                        </Button>
+                    </Tooltip>
+                </div>
+                <div className="min-w-[210px] rounded-lg bg-app-light px-4 py-1.5 leading-tight">
+                    <div className="font-mono text-2xl">
+                        {formatTime(playheadSec.value)}
+                        {isPaused.value === true && isPlaying.value === false && playheadSec.value > 0 && (
+                            <span className="ml-1.5 text-xs font-sans text-app-placeholder">一時停止</span>
+                        )}
+                    </div>
+                    <div className="text-xs text-app-placeholder">/ {formatTime(durationSec.value)}</div>
+                </div>
+                <div className="flex items-center gap-2 rounded-lg bg-app-light px-3 py-2">
+                    <Switch
+                        size="sm"
+                        isSelected={isSnapEnabled.value}
+                        onValueChange={(value) => { isSnapEnabled.value = value; }}
+                    >スナップ</Switch>
+                    <Switch
+                        size="sm"
+                        isSelected={isSkipUnselectedEnabled.value}
+                        onValueChange={(value) => { isSkipUnselectedEnabled.value = value; }}
+                    >選択区間だけ</Switch>
+                </div>
+            </div>
+
+            {/* ***** 右ブロック: 戻る・保存・出力・話者設定 ***** */}
+            <div className="flex items-center gap-2">
+                <Button
+                    variant="flat"
+                    startContent={<Icon icon="solar:restart-bold" width={18} />}
+                    onPress={onReturnStart}
+                >開始画面へ戻る</Button>
+                <Button
+                    color="primary"
+                    isLoading={isSaving.value}
+                    startContent={isSaving.value === true ? undefined : <Icon icon="solar:diskette-bold" width={18} />}
+                    onPress={() => void saveProject(showSnackbar)}
+                >保存</Button>
+                <Button
+                    variant="flat"
+                    startContent={<Icon icon="solar:export-bold" width={18} />}
+                    onPress={() => { isExportDialogOpen.value = true; }}
+                >出力</Button>
+                <Button
+                    variant="flat"
+                    startContent={<Icon icon="solar:users-group-rounded-bold" width={18} />}
+                    onPress={openSpeakerDialog}
+                >話者設定</Button>
+            </div>
+        </header>
+    );
+}

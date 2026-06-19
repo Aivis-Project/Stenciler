@@ -1,0 +1,234 @@
+import { DEFAULT_SPEAKERS } from '~/constants';
+import {
+    activeKeyRegions,
+    audioBufferSignal,
+    audioFile,
+    audioFileHandle,
+    historyRedoStack,
+    historyUndoStack,
+    isProjectDirty,
+    isReturnStartDialogOpen,
+    playbackOffsetSec,
+    playbackStartSec,
+    playheadSec,
+    projectFileHandle,
+    projectFileName,
+    regions,
+    scrollLeft,
+    selectedRegionId,
+    speakers,
+    startAudioFile,
+    startAudioFileHandle,
+    startProjectData,
+    startProjectFile,
+    startProjectFileHandle,
+    startProjectMode,
+    vadSegments,
+} from '~/stores/editor';
+import Utils from '~/utils';
+import { loadEditorAudio } from '~/utils/api';
+import { isPickerAbortError, isSupportedAudioFile, shouldShowLocalFileError } from '~/utils/picker';
+import { stopPlayback } from '~/utils/playback';
+import { applyProjectSnapshot, createProjectSnapshotFromFile, readProjectFile } from '~/utils/project';
+
+import type { FileSystemFileHandleLike } from '~/types';
+import type { SnackbarShow } from '~/utils/types';
+
+
+/**
+ * スタート画面で「この音声で始める」と決めた状態にする。
+ * ここではまだデコードしない (開始ボタン押下時にまとめてやる)
+ */
+export function selectStartAudio(file: File, handle: FileSystemFileHandleLike | null, showSnackbar: SnackbarShow): void {
+    if (isSupportedAudioFile(file) === false) {
+        showSnackbar('error', 'FLAC / WAV / MP3 の音声ファイルを選択してください。');
+        return;
+    }
+    startAudioFile.value = file;
+    startAudioFileHandle.value = handle;
+    showSnackbar('success', '前処理済み音声として使用するファイルを選択しました。');
+}
+
+
+/**
+ * スタート画面で既存プロジェクト JSON を選んだ状態にする (検証あり)
+ */
+export async function selectStartProject(file: File, handle: FileSystemFileHandleLike | null, showSnackbar: SnackbarShow): Promise<void> {
+    try {
+        const project = await readProjectFile(file);
+        startProjectMode.value = 'existing';
+        startProjectFile.value = file;
+        startProjectFileHandle.value = handle;
+        startProjectData.value = project;
+        showSnackbar('success', '既存プロジェクトを選択しました。音声と組み合わせて開始できます。');
+    } catch (error) {
+        console.error('Failed to parse project file:', error);
+        showSnackbar('error', 'プロジェクトファイルの読み込みに失敗しました。ファイル形式を確認してください。');
+    }
+}
+
+
+/**
+ * スタート画面で「新規プロジェクトで開始」を選択する
+ */
+export function selectNewProject(showSnackbar: SnackbarShow): void {
+    startProjectMode.value = 'new';
+    startProjectFile.value = null;
+    startProjectFileHandle.value = null;
+    startProjectData.value = null;
+    showSnackbar('success', 'この音声で新規プロジェクトを作成する設定にしました。');
+}
+
+
+/**
+ * File System Access API でスタート画面の音声を選ぶ。
+ * 利用できない環境では呼び出し側で <input type=file> にフォールバックする
+ */
+export async function selectStartAudioWithPicker(showSnackbar: SnackbarShow): Promise<void> {
+    if (Utils.canUseOpenFilePicker() === false) {
+        return;
+    }
+    const openFilePicker = window.showOpenFilePicker;
+    if (openFilePicker === undefined) {
+        return;
+    }
+    try {
+        const [handle] = await openFilePicker({
+            multiple: false,
+            types: [{ description: 'Audio', accept: { 'audio/*': ['.flac', '.wav', '.mp3'] } }],
+        });
+        const file = await handle.getFile();
+        if (isSupportedAudioFile(file) === false) {
+            showSnackbar('error', 'FLAC / WAV / MP3 の音声ファイルを選択してください。');
+            return;
+        }
+        selectStartAudio(file, handle, showSnackbar);
+    } catch (error) {
+        if (isPickerAbortError(error) === true) {
+            return;
+        }
+        console.error('Failed to open audio file:', error);
+        if (shouldShowLocalFileError(error) === true) {
+            showSnackbar('error', '音声ファイルの読み込みに失敗しました。ファイル形式を確認してください。');
+        }
+    }
+}
+
+
+/**
+ * File System Access API でスタート画面のプロジェクト JSON を選ぶ
+ */
+export async function selectStartProjectWithPicker(showSnackbar: SnackbarShow): Promise<void> {
+    if (Utils.canUseOpenFilePicker() === false) {
+        return;
+    }
+    const openFilePicker = window.showOpenFilePicker;
+    if (openFilePicker === undefined) {
+        return;
+    }
+    try {
+        const [handle] = await openFilePicker({
+            multiple: false,
+            types: [{ description: 'Stenciler Project', accept: { 'application/json': ['.json'] } }],
+        });
+        const file = await handle.getFile();
+        await selectStartProject(file, handle, showSnackbar);
+    } catch (error) {
+        if (isPickerAbortError(error) === true) {
+            return;
+        }
+        console.error('Failed to parse project file:', error);
+        showSnackbar('error', 'プロジェクトファイルの読み込みに失敗しました。ファイル形式を確認してください。');
+    }
+}
+
+
+/**
+ * 「エディタを開始」: 音声ロード + VAD + プロジェクト反映を atomic に実行する
+ */
+export async function startEditorSession(showSnackbar: SnackbarShow): Promise<void> {
+    const file = startAudioFile.value;
+    if (file === null) {
+        showSnackbar('warning', '前処理済み音声を選択してください。');
+        return;
+    }
+    if (startProjectMode.value === 'none') {
+        showSnackbar('warning', '既存プロジェクトを選ぶか、新規プロジェクトとして開始してください。');
+        return;
+    }
+
+    const project = startProjectData.value;
+    if (startProjectMode.value === 'existing' && project === null) {
+        showSnackbar('warning', '既存プロジェクトをもう一度選択してください。');
+        return;
+    }
+
+    try {
+        // 既存プロジェクトの中身に問題がある場合は、音声状態を書き換える前にここで止める
+        const parsedProject = project !== null ? createProjectSnapshotFromFile(project) : null;
+
+        await loadEditorAudio(file, startAudioFileHandle.value, showSnackbar);
+        if (parsedProject !== null) {
+            applyProjectSnapshot(parsedProject);
+            projectFileHandle.value = startProjectFileHandle.value;
+            projectFileName.value = startProjectFile.value?.name ?? 'stenciler-project.json';
+        } else {
+            speakers.value = DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker }));
+            regions.value = [];
+            historyUndoStack.value = [];
+            historyRedoStack.value = [];
+            projectFileHandle.value = null;
+            projectFileName.value = `${file.name.replace(/\.[^.]+$/, '')}-stenciler.json`;
+        }
+    } catch (error) {
+        console.error('Failed to start editor session:', error);
+        if (shouldShowLocalFileError(error) === true) {
+            showSnackbar('error', '音声ファイルの読み込みに失敗しました。前処理済みの FLAC / WAV / MP3 を選択してください。');
+        }
+        return;
+    }
+    selectedRegionId.value = null;
+    isProjectDirty.value = false;
+    showSnackbar('success', 'エディタを開始しました。プロジェクト保存と出力は右上のボタンから実行できます。');
+}
+
+
+/**
+ * スタート画面の選択を全リセット
+ */
+export function resetStartSelections(): void {
+    startAudioFile.value = null;
+    startAudioFileHandle.value = null;
+    startProjectMode.value = 'none';
+    startProjectFile.value = null;
+    startProjectFileHandle.value = null;
+    startProjectData.value = null;
+}
+
+
+/**
+ * エディタからスタート画面に戻る。
+ * 音声・履歴・PTT 状態などを全消去し、選択リセットも実行する
+ */
+export function returnToStartScreen(): void {
+    stopPlayback(false);
+    audioFile.value = null;
+    audioFileHandle.value = null;
+    audioBufferSignal.value = null;
+    vadSegments.value = [];
+    playheadSec.value = 0;
+    playbackOffsetSec.value = 0;
+    playbackStartSec.value = 0;
+    scrollLeft.value = 0;
+    selectedRegionId.value = null;
+    projectFileHandle.value = null;
+    projectFileName.value = '';
+    speakers.value = DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker }));
+    regions.value = [];
+    historyUndoStack.value = [];
+    historyRedoStack.value = [];
+    activeKeyRegions.value = {};
+    isProjectDirty.value = false;
+    isReturnStartDialogOpen.value = false;
+    resetStartSelections();
+}

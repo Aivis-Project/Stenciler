@@ -1,10 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-import struct
-import subprocess
-import tempfile
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -15,7 +11,6 @@ import numpy as np
 import pyloudnorm as pyln
 import soundfile as sf
 import torch
-import torchaudio
 from anime_speaker_embedding import AnimeSpeakerEmbedding
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
@@ -36,9 +31,12 @@ router = APIRouter(
 FIREREDVAD_REPO_ID = 'FireRedTeam/FireRedVAD'
 FIREREDVAD_SAMPLE_RATE = 16000
 TARGET_LOUDNESS_LUFS = -23.0
-LONG_SILENCE_THRESHOLD_SECONDS = 6.0
-TRIMMED_SILENCE_SECONDS = 5.0
-SILENCE_EDGE_MARGIN_SECONDS = 1.5
+# VAD で検出した無音 (発話と発話の間) が以下を超えたら短縮対象にする
+## 設計意図: 3秒以上の無音は冗長で、エディタ上で再生やシークを繰り返す際の作業負荷が高いため短縮する
+LONG_SILENCE_THRESHOLD_SECONDS = 3.0
+# 短縮後に残す無音の合計秒数 (中間から削り、左右にバランスして残す)
+## 設計意図: 完全に0秒に詰めると話者交代の間が突然になり聞き取りづらいので 2.5秒残す
+TRIMMED_SILENCE_SECONDS = 2.5
 CLUSTER_WINDOW_SECONDS = 4.0
 CLUSTER_ASSIGN_MIN_COSINE = 0.52
 
@@ -221,7 +219,7 @@ def _TrimLongSilences(
     segments: list[VADSegment],
 ) -> NDArray[np.float32]:
     """
-    6秒以上の無音を5秒へ短縮する。
+    3秒以上の無音を 2.5秒へ短縮する。中間からのみ削り、左右の余韻は必ず残す。
 
     Args:
         audio (NDArray[np.float32]): mono 音声
@@ -240,40 +238,39 @@ def _TrimLongSilences(
     cursor_sec = 0.0
     duration_sec = len(audio) / sample_rate
 
-    for segment in sorted(segments, key=lambda item: item.start_sec):
-        gap_start_sec = cursor_sec
-        gap_end_sec = min(segment.start_sec, duration_sec)
+    def append_gap(gap_start_sec: float, gap_end_sec: float) -> None:
+        """
+        VAD で検出された無音区間 (発話間ギャップ) を、ルールに従って keep_ranges に追加する。
+        """
+
         gap_duration_sec = gap_end_sec - gap_start_sec
-
-        # 長い無音だけを短縮し、短い間はアノテーション時の文脈としてそのまま残す
-        if gap_duration_sec >= LONG_SILENCE_THRESHOLD_SECONDS:
-            keep_start_end = min(gap_start_sec + SILENCE_EDGE_MARGIN_SECONDS, gap_end_sec)
-            keep_end_start = max(gap_end_sec - SILENCE_EDGE_MARGIN_SECONDS, keep_start_end)
-            middle_keep_sec = max(
-                0.0, TRIMMED_SILENCE_SECONDS - (keep_start_end - gap_start_sec) - (gap_end_sec - keep_end_start)
-            )
-            middle_start = max(keep_start_end, (keep_start_end + keep_end_start - middle_keep_sec) / 2.0)
-            middle_end = min(keep_end_start, middle_start + middle_keep_sec)
-            keep_ranges.extend(
-                [
-                    (gap_start_sec, keep_start_end),
-                    (middle_start, middle_end),
-                    (keep_end_start, gap_end_sec),
-                ]
-            )
-        else:
+        # 閾値未満ならそのまま全部残す (短い間は文脈として重要)
+        if gap_duration_sec < LONG_SILENCE_THRESHOLD_SECONDS:
             keep_ranges.append((gap_start_sec, gap_end_sec))
+            return
 
+        # 長い無音は「中間から」だけ削って 2.5秒に縮める
+        ## 設計意図: VAD で検出されきれてない余韻があるかもしれないので、
+        ## 境界をバッサリ切って人工無音を挟むのは NG。中間から削れば左右の余韻が必ず温存される
+        # 例: 10秒無音 → 中間から 7.5秒削る → 左 3.75秒 + 右 3.75秒 = 7.5秒残る…ではなく、
+        # 残したい合計は TRIMMED_SILENCE_SECONDS (2.5秒) なので、左右にそれぞれ 1.25秒ずつ残す
+        keep_each_side_sec = TRIMMED_SILENCE_SECONDS / 2.0
+        keep_ranges.append((gap_start_sec, gap_start_sec + keep_each_side_sec))
+        keep_ranges.append((gap_end_sec - keep_each_side_sec, gap_end_sec))
+
+    for segment in sorted(segments, key=lambda item: item.start_sec):
+        # ひとつ前の発話末尾 (cursor) から今回の発話頭までを「無音区間」として扱う
+        gap_start_sec = cursor_sec
+        gap_end_sec = max(min(segment.start_sec, duration_sec), gap_start_sec)
+        append_gap(gap_start_sec, gap_end_sec)
+
+        # 発話本体は無条件にそのまま残す
         keep_ranges.append((max(segment.start_sec, 0.0), min(segment.end_sec, duration_sec)))
         cursor_sec = max(cursor_sec, segment.end_sec)
 
-    # 最終発話以降の長い余白も同じ規則で扱う
+    # 最終発話以降の末尾余白も同じ規則で扱う
     if cursor_sec < duration_sec:
-        tail_duration_sec = duration_sec - cursor_sec
-        if tail_duration_sec >= LONG_SILENCE_THRESHOLD_SECONDS:
-            keep_ranges.append((cursor_sec, min(cursor_sec + TRIMMED_SILENCE_SECONDS, duration_sec)))
-        else:
-            keep_ranges.append((cursor_sec, duration_sec))
+        append_gap(cursor_sec, duration_sec)
 
     chunks: list[NDArray[np.float32]] = []
     for start_sec, end_sec in keep_ranges:
@@ -480,7 +477,8 @@ async def PreprocessAPI(
 ) -> Response:
     """
     FireRedVAD と pyln で音声を前処理し、FLAC として返します。<br>
-    長い無音は5秒へ短縮し、以後のアノテーション対象音声として扱います。
+    3秒以上の無音は中間からのみ削って 2.5秒に短縮し、以後のアノテーション対象音声として扱います。<br>
+    VAD で拾えない余韻を温存するため、無音区間の左右1.25秒ずつは必ず残します。
 
     Args:
         audio (UploadFile): 音声ファイル

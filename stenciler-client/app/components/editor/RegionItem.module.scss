@@ -1,0 +1,138 @@
+/* リージョン (DAW のオブジェクト) の見た目 */
+
+.region {
+    position: absolute;
+    top: 12px;
+    height: calc(100% - 24px);
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    transition: box-shadow 0.12s ease, border-color 0.12s ease;
+    border-width: 1.5px;
+    border-style: solid;
+    border-color: rgb(255 255 255 / 18%);
+
+    /* 選択中は強調表示 */
+    &--selected {
+        border-color: rgb(var(--color-highlight));
+        box-shadow: 0 0 0 1px rgb(var(--color-highlight) / 65%);
+    }
+
+    /* つまみ/移動などでドラッグ中はカーソルを保持 */
+    &--dragging {
+        cursor: grabbing;
+    }
+}
+
+/* リージョン左右の「つまみ」 */
+.region__handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    background-color: rgb(255 255 255 / 18%);
+    transition: background-color 0.12s ease, width 0.12s ease;
+
+    &--left {
+        left: 0;
+        cursor: ew-resize;
+        border-top-left-radius: 5px;
+        border-bottom-left-radius: 5px;
+
+        /* グリッパー風の縦線 (中央のひだ) */
+        &::before {
+            content: '';
+            position: absolute;
+            top: 30%;
+            bottom: 30%;
+            left: 2px;
+            width: 1.5px;
+            background-color: rgb(255 255 255 / 70%);
+            border-radius: 1px;
+        }
+
+        &::after {
+            content: '';
+            position: absolute;
+            top: 30%;
+            bottom: 30%;
+            left: 4.5px;
+            width: 1.5px;
+            background-color: rgb(255 255 255 / 70%);
+            border-radius: 1px;
+        }
+    }
+
+    &--right {
+        right: 0;
+        cursor: ew-resize;
+        border-top-right-radius: 5px;
+        border-bottom-right-radius: 5px;
+
+        &::before {
+            content: '';
+            position: absolute;
+            top: 30%;
+            bottom: 30%;
+            right: 4.5px;
+            width: 1.5px;
+            background-color: rgb(255 255 255 / 70%);
+            border-radius: 1px;
+        }
+
+        &::after {
+            content: '';
+            position: absolute;
+            top: 30%;
+            bottom: 30%;
+            right: 2px;
+            width: 1.5px;
+            background-color: rgb(255 255 255 / 70%);
+            border-radius: 1px;
+        }
+    }
+
+    /* ホバー時はやや太く / 明るくして「つまめる」感を出す */
+    &:hover {
+        background-color: rgb(255 255 255 / 38%);
+        width: 12px;
+    }
+}
+
+/* 右クリックメニュー */
+.region-context-menu {
+    position: fixed;
+    z-index: 100;
+    min-width: 180px;
+    border-radius: 8px;
+    background-color: rgb(var(--background-light));
+    border: 1px solid rgb(var(--color-border));
+    box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.region-context-menu__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: rgb(var(--text-normal));
+    cursor: pointer;
+    background: transparent;
+    border: none;
+    text-align: left;
+
+    &:hover {
+        background-color: rgb(var(--background-light-hover));
+    }
+
+    &--danger {
+        color: #f87171;
+    }
+}
