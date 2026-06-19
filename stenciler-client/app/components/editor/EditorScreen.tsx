@@ -2,15 +2,18 @@ import { Icon } from '@iconify-icon/react';
 import { useEffect, useRef } from 'react';
 
 import { MAX_PIXELS_PER_SECOND, MIN_PIXELS_PER_SECOND, TRACK_HEADER_WIDTH } from '~/constants';
+import { useDraggingCursor } from '~/hooks/useDraggingCursor';
 import { useEditorShortcuts } from '~/hooks/useEditorShortcuts';
 import { usePlaybackTick } from '~/hooks/usePlaybackTick';
 import {
     isLoadingProject,
     orderedSpeakers,
+    pixelsPerSecond,
     scrollLeft,
+    timelineWidth,
     trackHeight,
     viewportWidth,
-    pixelsPerSecond } from '~/stores/editor';
+} from '~/stores/editor';
 
 import EditorHeader from './EditorHeader';
 import FloatingZoom from './FloatingZoom';
@@ -24,15 +27,15 @@ import Waveform from './Waveform';
  * エディタ全体のレイアウト。
  *
  * 構成:
- *  - 上: ヘッダー (再生・保存・話者設定など)
- *  - 中: タイムラインルーラー (時刻 + シークバー)
- *  - 下: 各話者ぶんのトラック行 (波形 + リージョン群)
- *  - 上に重ねて再生プレイヘッド (rAF で動く)
+ *  - 上: ヘッダー (再生・保存・話者設定・ショートカット案内)
+ *  - 中: タイムラインルーラー (時刻 + シークバー、本体と同じスクロール量で水平追従)
+ *  - 下: 各話者ぶんのトラック行 (波形 + リージョン群)。横は水平スクロール可能
+ *  - 重ねて再生プレイヘッド (rAF で動く)
  *  - 右下にフローティング縦横ズーム
  *
- * 設計意図:
- *  - 再生プレイヘッドはオーバーレイにして、波形 (重い) と独立に更新できる構造にしている
- *  - スクロールはトラック領域だけが行い、ヘッダー/ルーラーは scrollLeft signal を購読して水平追従
+ * 設計:
+ *  - トラックは `width = TRACK_HEADER_WIDTH + timelineWidth` の実幅を持ち、scrollContainer 内で水平スクロール
+ *  - PlayheadOverlay は scrollContainer 直下の絶対配置子。scrollLeft の変化を内部で差し引いて表示
  */
 /** @useSignals */
 export default function EditorScreen() {
@@ -40,6 +43,7 @@ export default function EditorScreen() {
 
     useEditorShortcuts();
     usePlaybackTick();
+    useDraggingCursor();
 
     useEffect(() => {
         const updateViewport = () => {
@@ -50,6 +54,20 @@ export default function EditorScreen() {
         return () => window.removeEventListener('resize', updateViewport);
     }, []);
 
+    // signal の値変更を scrollContainer の物理スクロール位置に反映する (自動ページめくり用)
+    // signals-react-transform が hot path で購読を検知するので、useEffect の依存配列には載せない
+    const trackContainerSetterRef = useRef<HTMLDivElement | null>(null);
+    const desiredScrollLeft = scrollLeft.value;
+    useEffect(() => {
+        const node = trackContainerSetterRef.current;
+        if (node === null) {
+            return;
+        }
+        if (Math.abs(node.scrollLeft - desiredScrollLeft) > 1) {
+            node.scrollLeft = desiredScrollLeft;
+        }
+    }, [desiredScrollLeft]);
+
     return (
         <div className="relative flex h-full flex-col">
             <EditorHeader />
@@ -59,11 +77,12 @@ export default function EditorScreen() {
             <div
                 ref={(element) => {
                     trackContainerRef.current = element;
+                    trackContainerSetterRef.current = element;
                     if (element !== null) {
                         viewportWidth.value = Math.max(320, element.clientWidth);
                     }
                 }}
-                className="scrollbar-thin relative flex-1 overflow-auto"
+                className="scrollbar-wide relative flex-1 overflow-auto"
                 onScroll={(event) => {
                     scrollLeft.value = event.currentTarget.scrollLeft;
                     viewportWidth.value = event.currentTarget.clientWidth;
@@ -79,7 +98,11 @@ export default function EditorScreen() {
                     }
                 }}
             >
-                <div className="relative">
+                {/* トラックを縦に並べるラッパ: 実幅を timelineWidth + ヘッダー幅で持たせる */}
+                <div
+                    className="relative"
+                    style={{ width: TRACK_HEADER_WIDTH + timelineWidth.value }}
+                >
                     {orderedSpeakers.value.map((speaker) => (
                         <TrackRow
                             key={speaker.id}
@@ -89,8 +112,8 @@ export default function EditorScreen() {
                     ))}
                 </div>
 
-                {/* ***** 再生位置プレイヘッド (波形より上、フローティングズームより下) *****
-                    高さはトラックの合計高さに揃え、トラックがない下の空白には縦線がはみ出さないようにする */}
+                {/* ***** 再生位置プレイヘッド: scrollContainer の中で TRACK_HEADER_WIDTH 以降に固定描画 *****
+                    親は scrollContainer (relative)、子内部で scrollLeft を引いて表示位置を計算する */}
                 <div
                     className="pointer-events-none absolute top-0"
                     style={{

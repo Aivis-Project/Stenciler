@@ -12,7 +12,7 @@ import {
     isProjectDirty,
     isReturnStartDialogOpen,
     isSaving,
-    isSkipUnselectedEnabled,
+    isShortcutDialogOpen,
     isSnapEnabled,
     isSpeakerDialogOpen,
     historyRedoStack,
@@ -110,11 +110,6 @@ export default function EditorHeader() {
                         isSelected={isSnapEnabled.value}
                         onValueChange={(value) => { isSnapEnabled.value = value; }}
                     >スナップ</Switch>
-                    <Switch
-                        size="sm"
-                        isSelected={isSkipUnselectedEnabled.value}
-                        onValueChange={(value) => { isSkipUnselectedEnabled.value = value; }}
-                    >選択区間だけ</Switch>
                 </div>
             </div>
 
@@ -141,6 +136,16 @@ export default function EditorHeader() {
                     startContent={<Icon icon="solar:users-group-rounded-bold" width={18} />}
                     onPress={openSpeakerDialog}
                 >話者設定</Button>
+                <Tooltip content="ショートカット一覧">
+                    <Button
+                        isIconOnly
+                        variant="flat"
+                        aria-label="ショートカット一覧"
+                        onPress={() => { isShortcutDialogOpen.value = true; }}
+                    >
+                        <Icon icon="solar:keyboard-bold" width={20} />
+                    </Button>
+                </Tooltip>
             </div>
         </header>
     );

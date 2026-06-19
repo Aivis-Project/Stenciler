@@ -1,0 +1,145 @@
+import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Icon } from '@iconify-icon/react';
+
+import { isShortcutDialogOpen } from '~/stores/editor';
+
+
+type ShortcutGroup = {
+    title: string;
+    rows: Array<{ keys: string[]; description: string }>;
+};
+
+
+/** Mac かどうかを表示時に切り替えるための判定 */
+function isMacPlatform(): boolean {
+    if (typeof navigator === 'undefined') {
+        return false;
+    }
+    return /Mac|iPhone|iPad/i.test(navigator.userAgent);
+}
+
+
+/**
+ * ショートカット一覧をグループ化して定義する。
+ * Mac とそれ以外で修飾キーラベルを切り替える。
+ */
+function buildGroups(isMac: boolean): ShortcutGroup[] {
+    const ctrl = isMac ? 'Cmd' : 'Ctrl';
+    const alt = isMac ? 'Option' : 'Alt';
+    const del = isMac ? 'Delete' : 'Del';
+    return [
+        {
+            title: '再生・停止',
+            rows: [
+                { keys: ['Space'], description: '再生 / 停止 (停止すると再生開始位置に戻る)' },
+                { keys: [`${ctrl}`, 'Space'], description: '一時停止 (位置はそのまま)' },
+            ],
+        },
+        {
+            title: 'シーク',
+            rows: [
+                { keys: ['←', '→'], description: '1秒シーク' },
+                { keys: [`${ctrl}`, '←', '→'], description: '5秒シーク' },
+                { keys: ['Shift', '←', '→'], description: '10秒シーク' },
+                { keys: [`${alt}`, '←', '→'], description: '30秒シーク' },
+            ],
+        },
+        {
+            title: '選択範囲の操作',
+            rows: [
+                { keys: ['1', '2', '3', '…'], description: '再生中に対応する話者へ Push-to-talk (押下中だけ選択範囲を生成)' },
+                { keys: [del], description: '選択中の範囲を削除' },
+                { keys: [`${ctrl}`, 'Backspace'], description: '選択中の範囲を削除 (Mac で Del キーがないとき)' },
+                { keys: ['右クリック'], description: '選択範囲に対するメニューを表示' },
+            ],
+        },
+        {
+            title: 'ファイル・履歴',
+            rows: [
+                { keys: [`${ctrl}`, 'S'], description: 'プロジェクト保存' },
+                { keys: [`${ctrl}`, 'Z'], description: '元に戻す (Undo)' },
+                { keys: [`${ctrl}`, 'Shift', 'Z'], description: 'やり直し (Redo)' },
+            ],
+        },
+        {
+            title: 'タイムライン操作',
+            rows: [
+                { keys: ['+', '='], description: '横方向にズームイン' },
+                { keys: ['-'], description: '横方向にズームアウト' },
+                { keys: [`${ctrl}`, 'ホイール'], description: 'マウスホイールでズーム' },
+                { keys: ['ドラッグ'], description: 'トラック上をドラッグして選択範囲を作成' },
+                { keys: ['つまみドラッグ'], description: '左右端をドラッグしてリージョンの長さを変更' },
+                { keys: ['本体ドラッグ'], description: 'リージョン本体をドラッグして移動' },
+            ],
+        },
+    ];
+}
+
+
+/**
+ * ショートカット一覧ダイアログ。
+ * 「話者設定」の隣のヘッダーボタンから開く
+ */
+/** @useSignals */
+export default function ShortcutDialog() {
+    const groups = buildGroups(isMacPlatform());
+
+    return (
+        <Modal
+            size="3xl"
+            isOpen={isShortcutDialogOpen.value}
+            onOpenChange={(open) => { isShortcutDialogOpen.value = open; }}
+            scrollBehavior="inside"
+        >
+            <ModalContent>
+                <ModalHeader>
+                    <div className="flex flex-col">
+                        <span>ショートカット一覧</span>
+                        <span className="text-sm font-normal text-app-placeholder">
+                            DAW 操作と同じ感覚で素早くアノテーションするためのキー一覧です
+                        </span>
+                    </div>
+                </ModalHeader>
+                <ModalBody>
+                    <div className="flex flex-col gap-5">
+                        {groups.map((group) => (
+                            <div key={group.title}>
+                                <h3 className="mb-2 text-sm font-bold text-app-primary">{group.title}</h3>
+                                <div className="overflow-hidden rounded-lg border border-app">
+                                    {group.rows.map((row, rowIndex) => (
+                                        <div
+                                            key={rowIndex}
+                                            className={[
+                                                'flex items-center gap-3 px-3 py-2 text-sm',
+                                                rowIndex % 2 === 0 ? 'bg-app-light/40' : 'bg-app-light/15',
+                                            ].join(' ')}
+                                        >
+                                            <div className="flex w-64 shrink-0 flex-wrap items-center gap-1">
+                                                {row.keys.map((key, keyIndex) => (
+                                                    <span key={keyIndex} className="flex items-center gap-1">
+                                                        {keyIndex > 0 && <span className="text-app-placeholder">+</span>}
+                                                        <kbd className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-md border border-app bg-app-dark px-1.5 font-mono text-xs">
+                                                            {key}
+                                                        </kbd>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                            <span className="text-app-light">{row.description}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </ModalBody>
+                <ModalFooter>
+                    <Button
+                        color="primary"
+                        startContent={<Icon icon="solar:check-circle-bold" width={18} />}
+                        onPress={() => { isShortcutDialogOpen.value = false; }}
+                    >閉じる</Button>
+                </ModalFooter>
+            </ModalContent>
+        </Modal>
+    );
+}

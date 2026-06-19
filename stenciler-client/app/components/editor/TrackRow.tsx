@@ -6,6 +6,7 @@ import { TRACK_HEADER_WIDTH } from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     clusteringSpeakerId,
+    inflightRegion,
     isPlaying,
     pixelsPerSecond,
     regions,
@@ -37,16 +38,16 @@ const DRAG_REGION_THRESHOLD_PX = 4;
 
 /**
  * 1話者ぶんのトラック行。
- * 左側に話者ヘッダー、右側に波形 + リージョン群を並べる。
  *
  * 操作:
  *  - クリック → シーク (プレイヘッドが移動)
  *  - クリック + ドラッグ (マウス押下中もシークが追随)
- *  - ドラッグ距離が閾値を超えたら、離した瞬間にリージョンを新規作成する
+ *  - ドラッグ距離が閾値を超えたら、その時点から `inflightRegion` を表示しはじめ、
+ *    マウスがリアルタイムに動くたびに範囲を伸縮する。離した瞬間にリージョンを確定する
+ *  - 矢印キーは別途シークだけを行うため、ここでは作成しない (フックで実装)
  *
- * 設計意図:
- *  - 「クリックだけでシーク」「ドラッグで矩形作成」「ドラッグ中もシーク線がついてくる」を1つの操作で両立。
- *  - DAW の作業感を維持するため、波形は親側 (差し込み) で描画し、リージョン操作と分離する
+ * 設計意図: 「ドラッグの真っ最中に何ができているか見えない」状態をなくす。
+ * 確定前の範囲をプレビューとして描画することで、DAW で範囲選択するときの安心感を出す
  */
 /** @useSignals */
 export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
@@ -73,6 +74,15 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
     const isThisTrackDimmed = hasAnySolo === true && soloIds.has(speaker.id) === false;
     const isClustering = clusteringSpeakerId.value === speaker.id;
     const isAnyClustering = clusteringSpeakerId.value !== null;
+
+    // 進行中の新規ドラッグがこのトラックのものなら、半透明のプレビューを描く
+    const inflight = inflightRegion.value;
+    const inflightForThisTrack = inflight !== null && inflight.speakerId === speaker.id
+        ? {
+            leftPx: Math.min(inflight.startSec, inflight.endSec) * pixelsPerSecond.value,
+            widthPx: Math.max(2, Math.abs(inflight.endSec - inflight.startSec) * pixelsPerSecond.value),
+        }
+        : null;
 
     const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
         // 通常マウスでないボタン (中 / 右クリック) は無視
@@ -112,6 +122,14 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         }
         // ドラッグ中も常にシーク位置を追随させる
         seek(second);
+        // 閾値超過後はリアルタイムで「作成中の選択範囲」を表示
+        if (state.hasExceededThreshold === true) {
+            inflightRegion.value = {
+                speakerId: speaker.id,
+                startSec: state.startSec,
+                endSec: second,
+            };
+        }
     };
 
     const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -121,6 +139,7 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         }
         state.active = false;
         (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+        inflightRegion.value = null;
         // 距離が閾値を超えていれば、リージョンとして確定する
         if (state.hasExceededThreshold === true) {
             addRegion(speaker.id, state.startSec, state.currentSec);
@@ -129,6 +148,7 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
 
     const onPointerCancel = () => {
         dragStateRef.current.active = false;
+        inflightRegion.value = null;
     };
 
     const toggleSolo = () => {
@@ -144,13 +164,20 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
     return (
         <div
             className={[
-                'grid border-t border-app transition-opacity',
+                'flex border-t border-app transition-opacity',
                 isThisTrackDimmed === true ? 'opacity-45' : '',
             ].join(' ')}
-            style={{ gridTemplateColumns: `${TRACK_HEADER_WIDTH}px 1fr`, height: trackHeight.value }}
+            style={{
+                // 行全体の幅 = ヘッダー幅 + タイムライン幅。これにより水平スクロールが発生する
+                width: TRACK_HEADER_WIDTH + timelineWidth.value,
+                height: trackHeight.value,
+            }}
         >
-            {/* ***** 左側: 話者ヘッダー ***** */}
-            <aside className="sticky left-0 z-20 flex min-w-0 flex-col justify-between border-r border-app bg-app-light/95 px-3 py-3">
+            {/* ***** 左側: 話者ヘッダー (左端 sticky で常に見える) ***** */}
+            <aside
+                className="sticky left-0 z-20 flex min-w-0 shrink-0 flex-col justify-between border-r border-app bg-app-light/95 px-3 py-3"
+                style={{ width: TRACK_HEADER_WIDTH }}
+            >
                 <div className="min-w-0">
                     <div className="flex items-center gap-2">
                         <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: speaker.color }} />
@@ -187,31 +214,42 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
                 <div className="text-xs text-app-placeholder">Push {speaker.order + 1}</div>
             </aside>
 
-            {/* ***** 右側: 波形 + リージョン ***** */}
+            {/* ***** 右側: 波形 + リージョン (timelineWidth で実幅を持ち、水平スクロール対象になる) ***** */}
             <div
                 ref={trackBodyRef}
                 role="button"
                 tabIndex={0}
                 aria-label={`${speaker.name} のタイムライン`}
-                className="relative overflow-hidden bg-app-dark"
+                className="relative shrink-0 bg-app-dark"
+                style={{ width: timelineWidth.value }}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
                 onPointerCancel={onPointerCancel}
                 onContextMenu={(event) => event.preventDefault()}
             >
-                <div className="relative h-full" style={{ width: timelineWidth.value }}>
-                    {waveformElement}
-                    {regions.value
-                        .filter((region) => region.speakerId === speaker.id)
-                        .map((region) => (
-                            <RegionItem
-                                key={region.id}
-                                region={region}
-                                speakerColor={speaker.color}
-                            />
-                        ))}
-                </div>
+                {waveformElement}
+                {regions.value
+                    .filter((region) => region.speakerId === speaker.id)
+                    .map((region) => (
+                        <RegionItem
+                            key={region.id}
+                            region={region}
+                            speakerColor={speaker.color}
+                        />
+                    ))}
+                {/* ***** 新規ドラッグ作成中の半透明プレビュー ***** */}
+                {inflightForThisTrack !== null && (
+                    <div
+                        aria-hidden
+                        className="pointer-events-none absolute top-3 h-[calc(100%-24px)] rounded-md border border-dashed border-white/60"
+                        style={{
+                            left: inflightForThisTrack.leftPx,
+                            width: inflightForThisTrack.widthPx,
+                            backgroundColor: `${speaker.color}40`,
+                        }}
+                    />
+                )}
             </div>
         </div>
     );

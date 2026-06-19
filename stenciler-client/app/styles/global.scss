@@ -120,6 +120,39 @@ input {
     background-clip: content-box;
 }
 
+// タイムライン用にしっかり太く出して、長い音声をスクロールしやすくする
+.scrollbar-wide {
+    scrollbar-width: auto;
+    scrollbar-color: rgb(var(--color-border-light)) rgb(var(--background-dark));
+}
+.scrollbar-wide::-webkit-scrollbar {
+    width: 16px;
+    height: 16px;
+}
+.scrollbar-wide::-webkit-scrollbar-track {
+    background: rgb(var(--background-dark));
+}
+.scrollbar-wide::-webkit-scrollbar-thumb {
+    background-color: rgb(var(--color-border-light));
+    border: 3px solid rgb(var(--background-dark));
+    border-radius: 9999px;
+    background-clip: content-box;
+
+    &:hover {
+        background-color: rgb(var(--color-primary));
+    }
+}
+
+// リージョン移動・リサイズ中に body 全体のカーソルを統一する
+body.is-dragging-grabbing,
+body.is-dragging-grabbing * {
+    cursor: grabbing !important;
+}
+body.is-dragging-ew,
+body.is-dragging-ew * {
+    cursor: ew-resize !important;
+}
+
 // ロード時のレイアウトシフトを防ぐ
 // ref: https://iconify.design/docs/iconify-icon/
 iconify-icon {

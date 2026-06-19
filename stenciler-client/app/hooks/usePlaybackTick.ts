@@ -1,18 +1,19 @@
 import { useEffect } from 'react';
 
+import { TRACK_HEADER_WIDTH } from '~/constants';
 import {
     activeKeyRegions,
-    activeMaskRegions,
     audioContextSignal,
     durationSec,
     isPlaying,
-    isSkipUnselectedEnabled,
+    pixelsPerSecond,
     playbackOffsetSec,
     playbackStartedAt,
     playheadSec,
     regions,
+    scrollLeft,
+    viewportWidth,
 } from '~/stores/editor';
-import { isMaskedSecond, startPlayback } from '~/utils/playback';
 import { endPushToTalk } from '~/utils/regions';
 
 
@@ -23,7 +24,7 @@ import { endPushToTalk } from '~/utils/regions';
  *  - playhead 自体は `<PlayheadOverlay>` が rAF で生 DOM を直接動かしているので、
  *    こちらは store の値だけ追従させるためのループ。
  *  - PTT 中のリージョン終端も同じループで都度伸ばす。
- *  - 「選択区間だけ再生」ON 時は、非選択秒に達したら次のソロマスクへジャンプする
+ *  - playhead が viewport の右側 (80%) に達したら scrollLeft を進めて自動ページめくり。
  */
 export function usePlaybackTick(): void {
     useEffect(() => {
@@ -34,23 +35,23 @@ export function usePlaybackTick(): void {
                 if (isPlaying.value === true && context !== null) {
                     const elapsedSec = context.currentTime - playbackStartedAt.value;
                     const nextSec = Math.min(durationSec.value, playbackOffsetSec.value + elapsedSec);
+                    playheadSec.value = nextSec;
 
-                    if (isSkipUnselectedEnabled.value === true
-                        && activeMaskRegions.value.length > 0
-                        && isMaskedSecond(nextSec) === false) {
-                        // 非選択区間に入ったら、次の選択区間頭へ飛ばす
-                        const nextMask = activeMaskRegions.value.find((region) => region.startSec > nextSec);
-                        if (nextMask !== undefined) {
-                            await startPlayback(nextMask.startSec);
-                            playheadSec.value = nextMask.startSec;
-                        } else {
-                            playheadSec.value = nextSec;
-                        }
-                    } else {
-                        playheadSec.value = nextSec;
+                    // ***** 自動ページめくり *****
+                    // playhead が viewport の 80% に達したら scrollLeft を 70% 分進める。
+                    // 終端まで達してから一気に飛ぶのではなく、ちょい前で先回りすると DAW らしい感覚になる
+                    const visibleWidthPx = Math.max(0, viewportWidth.value - TRACK_HEADER_WIDTH);
+                    const playheadPx = nextSec * pixelsPerSecond.value;
+                    const visibleStartPx = scrollLeft.value;
+                    const visibleEndPx = visibleStartPx + visibleWidthPx;
+                    if (visibleWidthPx > 0 && playheadPx > visibleStartPx + visibleWidthPx * 0.8) {
+                        const nextScrollLeft = Math.max(0, playheadPx - visibleWidthPx * 0.1);
+                        // 大きく飛ばないように上限を「現在のスクロール + 1ページ分」に絞る
+                        const cappedScrollLeft = Math.min(nextScrollLeft, visibleEndPx);
+                        scrollLeft.value = cappedScrollLeft;
                     }
 
-                    // PTT 中のリージョン終端を再生位置に追従して伸ばす
+                    // ***** PTT 中のリージョン終端を再生位置に追従して伸ばす *****
                     const active = activeKeyRegions.value;
                     const activeEntries = Object.entries(active);
                     if (activeEntries.length > 0) {

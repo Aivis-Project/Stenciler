@@ -3,7 +3,7 @@ import { signal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { REGION_MIN_LENGTH_SEC } from '~/constants';
-import { durationSec, pixelsPerSecond, regions, selectedRegionId } from '~/stores/editor';
+import { draggingCursor, durationSec, pixelsPerSecond, regions, selectedRegionId } from '~/stores/editor';
 import { pushHistory } from '~/utils/history';
 import { deleteRegion } from '~/utils/regions';
 import { snapSecond } from '~/utils/snapping';
@@ -24,14 +24,10 @@ type RegionItemProps = {
  *
  * 機能:
  *  - クリックで選択
- *  - 本体ドラッグで移動
- *  - 左右つまみドラッグでリサイズ
- *  - 右クリックで「削除」メニューを開く
- *  - ドラッグ中は確定前の値を rAF レベルでリアルタイム更新 (mouseup を待たない)
- *
- * 設計意図: マウスカーソルにちゃんと要素がついていっているように見えないと、
- * 「つまみを動かしている」感覚にならないため、移動・リサイズ中は store の値を
- * 都度書き換えて画面に直反映する (履歴は最後の確定時のみ積む)
+ *  - 本体ドラッグで移動 (グローバルに `cursor: grabbing` を適用)
+ *  - 左右つまみドラッグでリサイズ (グローバルに `cursor: ew-resize` を適用)
+ *  - 右クリックで削除メニューを開く (バックドロップでクリック貫通を防ぐ)
+ *  - ドラッグ中は確定前の値をリアルタイム反映 (mouseup を待たない)
  */
 /** @useSignals */
 export default function RegionItem({ region, speakerColor }: RegionItemProps) {
@@ -55,6 +51,9 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
 
     // ***** ドラッグ系の共通処理 *****
     const beginDrag = (event: React.PointerEvent<HTMLDivElement>, role: 'move' | 'resize-left' | 'resize-right') => {
+        if (event.button !== 0) {
+            return;
+        }
         // リージョン操作はトラック側のクリック (新規ドラッグ作成) を抑止する
         event.preventDefault();
         event.stopPropagation();
@@ -67,6 +66,8 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         dragOriginalEndRef.current = region.endSec;
         hasMovedRef.current = false;
         (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+        // グローバルカーソルを統一 (ドラッグ中はマウスがどこにあっても見た目を変えない)
+        draggingCursor.value = role === 'move' ? 'grabbing' : 'ew-resize';
     };
 
     const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -107,6 +108,7 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         isDragging.current = false;
         dragRoleRef.current = null;
         (event.target as HTMLElement).releasePointerCapture?.(event.pointerId);
+        draggingCursor.value = 'none';
         // ドラッグなしの単純クリックでは履歴を積まない
         if (hasMovedRef.current === true) {
             // 確定時にだけ履歴を積む。ライブ更新時には積まない (連続更新で履歴が溢れるため)
@@ -132,11 +134,19 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
             }
             menuState.value = { ...menuState.value, visible: false };
         };
+        // Escape でも閉じる
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                menuState.value = { ...menuState.value, visible: false };
+            }
+        };
         window.addEventListener('mousedown', onClickAway);
         window.addEventListener('contextmenu', onClickAway);
+        window.addEventListener('keydown', onKey);
         return () => {
             window.removeEventListener('mousedown', onClickAway);
             window.removeEventListener('contextmenu', onClickAway);
+            window.removeEventListener('keydown', onKey);
         };
     }, [menuState, menuState.value.visible]);
 
@@ -149,7 +159,6 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                 className={[
                     styles['region'],
                     isSelected === true ? styles['region--selected'] : '',
-                    isDragging.current === true ? styles['region--dragging'] : '',
                 ].join(' ')}
                 style={{
                     left: leftPx,
@@ -184,27 +193,48 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                 />
             </div>
 
-            {/* ***** 右クリックコンテキストメニュー ***** */}
+            {/* ***** 右クリックコンテキストメニュー + クリック貫通防止のバックドロップ ***** */}
             {menuState.value.visible === true && (
-                <div
-                    ref={contextMenu}
-                    className={styles['region-context-menu']}
-                    style={{ left: menuState.value.x, top: menuState.value.y }}
-                    role="menu"
-                >
-                    <button
-                        type="button"
-                        role="menuitem"
-                        className={`${styles['region-context-menu__item']} ${styles['region-context-menu__item--danger']}`}
-                        onClick={() => {
+                <>
+                    {/* バックドロップ: メニュー外をクリックすると閉じ、その下のトラック onPointerDown には到達させない */}
+                    <div
+                        className={styles['region-context-menu-backdrop']}
+                        role="presentation"
+                        onMouseDown={(event) => {
+                            // 自身上でのクリックは「閉じる」だけ。トラックの onPointerDown は発火させない
+                            event.preventDefault();
+                            event.stopPropagation();
                             menuState.value = { ...menuState.value, visible: false };
-                            deleteRegion(region.id);
                         }}
+                        onContextMenu={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            menuState.value = { ...menuState.value, visible: false };
+                        }}
+                    />
+                    <div
+                        ref={contextMenu}
+                        className={styles['region-context-menu']}
+                        style={{ left: menuState.value.x, top: menuState.value.y }}
+                        role="menu"
+                        onMouseDown={(event) => event.stopPropagation()}
                     >
-                        <Icon icon="solar:trash-bin-trash-bold" width={16} />
-                        この選択範囲を削除 (Del)
-                    </button>
-                </div>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={`${styles['region-context-menu__item']} ${styles['region-context-menu__item--danger']}`}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                menuState.value = { ...menuState.value, visible: false };
+                                deleteRegion(region.id);
+                            }}
+                        >
+                            <Icon icon="solar:trash-bin-trash-bold" width={16} />
+                            この選択範囲を削除 (Del)
+                        </button>
+                    </div>
+                </>
             )}
         </>
     );

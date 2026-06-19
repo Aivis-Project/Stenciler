@@ -13,61 +13,62 @@ import { pixelsPerSecond, trackHeight } from '~/stores/editor';
 /**
  * タイムライン右下に常時浮かぶ縦横ズームコントロール。
  *
- * 設計意図: DAW では「水平方向 (時間軸) と垂直方向 (トラック高さ) のズーム」を
- * いつでも触れる位置に置くのが定石。上ヘッダーに詰めると窮屈になるので、
- * 右下のフローティングカードに分離して、トラック編集中に視線移動を最小化する
+ * 設計意図:
+ *  - 縦スライダー (トラック高さ) は縦方向に伸ばし、横スライダー (時間軸) は横方向に伸ばす。
+ *    「直角定規」のように向きと操作方向が一致することで直感的になる。
+ *  - 上に「アイコン」を載せて、何のスライダーかを瞬時に区別できるようにする
  */
 /** @useSignals */
 export default function FloatingZoom() {
     return (
         <div
-            className="pointer-events-auto absolute bottom-4 right-4 z-30 flex flex-col gap-2 rounded-xl border border-app bg-app-light/95 px-3 py-3 shadow-card backdrop-blur"
+            className="pointer-events-auto absolute bottom-4 right-4 z-30 flex items-end gap-3 rounded-xl border border-app bg-app-light/95 p-3 shadow-card backdrop-blur"
             role="group"
             aria-label="タイムラインズーム"
         >
-            <div className="flex items-center gap-2">
-                <Tooltip content="横方向ズーム (タイムライン)" placement="left">
-                    <span className="flex h-5 w-5 items-center justify-center text-app-light">
-                        <Icon icon="solar:expand-arrows-bold" width={16} />
-                    </span>
-                </Tooltip>
-                <Slider
-                    aria-label="横方向ズーム"
-                    size="sm"
-                    className="w-40"
-                    minValue={MIN_PIXELS_PER_SECOND}
-                    maxValue={MAX_PIXELS_PER_SECOND}
-                    step={4}
-                    value={pixelsPerSecond.value}
-                    onChange={(value) => {
-                        // HeroUI の Slider は範囲選択時だけ配列を返すため、単一値 UI では数値だけを反映する
-                        if (typeof value === 'number') {
-                            pixelsPerSecond.value = value;
-                        }
-                    }}
-                />
-            </div>
-            <div className="flex items-center gap-2">
-                <Tooltip content="縦方向ズーム (トラック高さ)" placement="left">
-                    <span className="flex h-5 w-5 items-center justify-center text-app-light">
-                        <Icon icon="solar:posts-carousel-vertical-bold" width={16} />
-                    </span>
-                </Tooltip>
-                <Slider
-                    aria-label="縦方向ズーム"
-                    size="sm"
-                    className="w-40"
-                    minValue={MIN_TRACK_HEIGHT}
-                    maxValue={MAX_TRACK_HEIGHT}
-                    step={4}
-                    value={trackHeight.value}
-                    onChange={(value) => {
-                        if (typeof value === 'number') {
-                            trackHeight.value = value;
-                        }
-                    }}
-                />
-            </div>
+            {/* ***** 縦スライダー (トラック高さ) ***** */}
+            <Tooltip content="縦方向ズーム (トラック高さ)" placement="left">
+                <div className="flex flex-col items-center gap-2">
+                    <Icon icon="solar:posts-carousel-vertical-bold" width={16} className="text-app-light" />
+                    <Slider
+                        aria-label="縦方向ズーム"
+                        size="sm"
+                        orientation="vertical"
+                        className="h-32"
+                        minValue={MIN_TRACK_HEIGHT}
+                        maxValue={MAX_TRACK_HEIGHT}
+                        step={4}
+                        value={trackHeight.value}
+                        onChange={(value) => {
+                            if (typeof value === 'number') {
+                                trackHeight.value = value;
+                            }
+                        }}
+                    />
+                </div>
+            </Tooltip>
+
+            {/* ***** 横スライダー (時間軸) ***** */}
+            <Tooltip content="横方向ズーム (タイムライン)" placement="top">
+                <div className="flex flex-col items-center gap-2">
+                    <Slider
+                        aria-label="横方向ズーム"
+                        size="sm"
+                        className="w-48"
+                        minValue={MIN_PIXELS_PER_SECOND}
+                        maxValue={MAX_PIXELS_PER_SECOND}
+                        step={4}
+                        value={pixelsPerSecond.value}
+                        onChange={(value) => {
+                            // HeroUI の Slider は範囲選択時だけ配列を返すため、単一値 UI では数値だけを反映する
+                            if (typeof value === 'number') {
+                                pixelsPerSecond.value = value;
+                            }
+                        }}
+                    />
+                    <Icon icon="solar:expand-arrows-bold" width={16} className="text-app-light" />
+                </div>
+            </Tooltip>
         </div>
     );
 }

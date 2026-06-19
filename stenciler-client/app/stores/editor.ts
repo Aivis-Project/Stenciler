@@ -55,6 +55,19 @@ export const isExportDialogOpen = signal(false);
 /** 開始画面に戻る確認ダイアログを開いているか (未保存変更がある場合だけ表示) */
 export const isReturnStartDialogOpen = signal(false);
 
+/** ショートカット一覧ダイアログを開いているか */
+export const isShortcutDialogOpen = signal(false);
+
+/** 何らかのリージョン/ハンドル操作のドラッグ中フラグ (グローバルカーソルを変えるのに使う) */
+export const draggingCursor = signal<'none' | 'grabbing' | 'ew-resize'>('none');
+
+/** トラック空白上で新規リージョンを引いている最中の中間状態 (mousedown 〜 mouseup 間) */
+export const inflightRegion = signal<{
+    speakerId: string;
+    startSec: number;
+    endSec: number;
+} | null>(null);
+
 // ***** 進行中フラグ *****
 
 /** 出力 (zip 生成 + FLAC エンコード) 実行中か */
@@ -88,9 +101,6 @@ export const playbackStartSec = signal(0);
 
 /** スナップ機能を有効にしているか */
 export const isSnapEnabled = signal(true);
-
-/** 選択区間だけスキップ再生するか */
-export const isSkipUnselectedEnabled = signal(false);
 
 // ***** 音声ファイル・プロジェクトファイル *****
 

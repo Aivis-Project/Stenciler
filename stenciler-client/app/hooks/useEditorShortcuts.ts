@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-import { MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND } from '~/constants';
+import { MAX_PIXELS_PER_SECOND, MIN_PIXELS_PER_SECOND } from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     activeKeyRegions,
@@ -8,11 +8,13 @@ import {
     isExportDialogOpen,
     isPreprocessDialogOpen,
     isReturnStartDialogOpen,
+    isShortcutDialogOpen,
     isSpeakerDialogOpen,
     pixelsPerSecond,
+    playheadSec,
 } from '~/stores/editor';
 import { redo, undo } from '~/utils/history';
-import { pausePlayback, togglePlayStop } from '~/utils/playback';
+import { pausePlayback, seek, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
 import { beginPushToTalk, deleteSelectedRegion, endPushToTalk } from '~/utils/regions';
 
@@ -24,12 +26,17 @@ import { beginPushToTalk, deleteSelectedRegion, endPushToTalk } from '~/utils/re
  * - Ctrl/Cmd + Space: 一時停止 (シーク位置はそのまま)
  * - Ctrl/Cmd + Z / Shift + Z: Undo / Redo
  * - Ctrl/Cmd + S: 保存
- * - Delete / Backspace: 選択中リージョンを削除
+ * - Delete / (Ctrl/Cmd +) Backspace: 選択中リージョンを削除
+ * - 矢印 ← / →: 1秒シーク
+ *   + Ctrl/Cmd: 5秒、+ Shift: 10秒、+ Alt/Option: 30秒
  * - +/-: 水平方向ズーム
  * - 数字キー 1-9: Push-to-talk 開始 (押下中) / 終了 (離した時)
  *
- * 設計意図: モーダル表示中は背景のショートカットを無効にする。
- * 入力欄にフォーカスがある間も無効化 (ただし Push-to-talk 用の数字キーは終了処理だけは流す)
+ * 設計意図:
+ *  - モーダル表示中は背景のショートカットを無効。
+ *  - <input>/<textarea> 等の編集要素にフォーカスがあるときも本来の編集を優先する。
+ *  - ただし「リージョン (button) にフォーカスがあるときの Delete/Backspace」は
+ *    削除として扱う (リージョン選択 → そのまま削除キーで消したい)。
  */
 export function useEditorShortcuts(): void {
     const { show: showSnackbar } = useSnackbar();
@@ -40,15 +47,13 @@ export function useEditorShortcuts(): void {
             || isPreprocessDialogOpen.value === true
             || isExportDialogOpen.value === true
             || isReturnStartDialogOpen.value === true
+            || isShortcutDialogOpen.value === true
         );
 
-        const isEditableShortcutTarget = (target: EventTarget | null): boolean => {
+        const isTextEntryTarget = (target: EventTarget | null): boolean => {
+            // 純粋な入力系 (テキスト入力・テキストエリア・編集可能要素) のときだけショートカットを譲る
             if (target instanceof HTMLElement === false) {
                 return false;
-            }
-            // フォーム部品や contenteditable へのキーは本来の操作に流す
-            if (target.closest('button, a[href], [role="button"], [role="menuitem"], [role="switch"]') !== null) {
-                return true;
             }
             if (target.closest('[contenteditable=""], [contenteditable="true"]') !== null) {
                 return true;
@@ -63,17 +68,34 @@ export function useEditorShortcuts(): void {
             pixelsPerSecond.value = next;
         };
 
+        const seekRelative = (deltaSec: number): void => {
+            seek(Math.max(0, playheadSec.value + deltaSec));
+        };
+
         const onKeyDown = (event: KeyboardEvent) => {
             if (isAnyModalOpen() === true) {
                 return;
             }
             const isMeta = event.ctrlKey || event.metaKey;
-            const isEditableTarget = isEditableShortcutTarget(event.target);
-            if (isEditableTarget === true && event.key !== 'Escape') {
-                return;
-            }
+            const isTextEntry = isTextEntryTarget(event.target);
             // 開始画面ではエディタ向けショートカットは無効
             if (isEditorReady.value === false) {
+                return;
+            }
+
+            // ***** 削除系 (リージョン button にフォーカスがあっても効かせたいので最初に判定) *****
+            // Mac の Backspace、Mac の Cmd+Backspace、Windows の Delete を一括して許可
+            if (event.key === 'Delete' || event.key === 'Backspace') {
+                if (isTextEntry === true) {
+                    return;
+                }
+                event.preventDefault();
+                deleteSelectedRegion();
+                return;
+            }
+
+            // ***** 以降は入力要素にフォーカスがあれば全部譲る *****
+            if (isTextEntry === true) {
                 return;
             }
 
@@ -106,12 +128,17 @@ export function useEditorShortcuts(): void {
                 return;
             }
 
-            // ***** 編集系 *****
-            if (event.key === 'Delete' || event.key === 'Backspace') {
+            // ***** 矢印キーシーク (修飾キーで秒数が変わる) *****
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
-                deleteSelectedRegion();
+                const direction = event.key === 'ArrowRight' ? 1 : -1;
+                // Alt/Option が最大幅 (30秒) なので最初に判定
+                const stepSec = event.altKey === true ? 30 : event.shiftKey === true ? 10 : isMeta === true ? 5 : 1;
+                seekRelative(direction * stepSec);
                 return;
             }
+
+            // ***** ズーム *****
             if (event.key === '+' || event.key === '=') {
                 zoomBy(12);
                 return;
@@ -139,7 +166,7 @@ export function useEditorShortcuts(): void {
                 }
                 return;
             }
-            if (isEditableShortcutTarget(event.target) === true) {
+            if (isTextEntryTarget(event.target) === true) {
                 return;
             }
             if (/^[1-9]$/.test(event.key)) {

@@ -12,6 +12,7 @@ import {
     playbackStartedAt,
     playbackStartSec,
     playheadSec,
+    soloSpeakerIds,
     vadSegments,
 } from '~/stores/editor';
 
@@ -44,12 +45,19 @@ export async function decodeAudio(file: File): Promise<AudioBuffer> {
 
 /**
  * 与えられた秒数がソロ再生で「鳴らす」マスク区間に入っているか。
- * ソロ未指定なら常に true (全区間を聞く)
+ *
+ * 設計:
+ *  - ソロ ON の話者が居らずソロ未指定なら常に true (全区間を聞く)
+ *  - ソロ ON だがマスクが空の場合 (ソロ ON にしたトラックに選択範囲が1つも無い場合) は false。
+ *    つまり「全く再生されない」が正解 (ソロ ON のトラックの選択範囲だけを鳴らすという定義より)
  */
 export function isMaskedSecond(second: number): boolean {
     const masks = activeMaskRegions.value;
-    if (masks.length === 0) {
+    if (soloSpeakerIds.value.size === 0) {
         return true;
+    }
+    if (masks.length === 0) {
+        return false;
     }
     return masks.some((region) => second >= region.startSec && second <= region.endSec);
 }
@@ -58,14 +66,24 @@ export function isMaskedSecond(second: number): boolean {
 /**
  * GainNode に対して、ソロ区間を 1、それ以外を 0 にする自動化スケジュールを書き込む。
  * Web Audio のスケジュールは事前に決め打つ必要があるため、再生開始時に丸ごと予約する
+ *
+ * 設計修正: ソロ ON だがマスクが空のときも、以前は「ソロなし扱い」で全区間が鳴っていた。
+ * 正しくは「全区間 mute」(対象話者に選択範囲がないなら聞く区間が存在しない)
  */
 export function applySoloAutomation(gain: GainNode, startOffsetSec: number, contextStartTime: number): void {
     const masks = activeMaskRegions.value;
+    const hasAnySolo = soloSpeakerIds.value.size > 0;
     gain.gain.cancelScheduledValues(contextStartTime);
 
-    // ソロがない場合は全区間をそのまま再生する
-    if (masks.length === 0) {
+    // ソロ ON の話者が居ない: 全区間そのまま再生
+    if (hasAnySolo === false) {
         gain.gain.setValueAtTime(1, contextStartTime);
+        return;
+    }
+
+    // ソロ ON だがマスクが空: 全区間 mute
+    if (masks.length === 0) {
+        gain.gain.setValueAtTime(0, contextStartTime);
         return;
     }
 

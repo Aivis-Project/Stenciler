@@ -21,25 +21,23 @@ type WaveformProps = {
 /**
  * 単一トラックの波形を Canvas に描画するコンポーネント。
  *
- * 設計意図:
- *  - 「波形 + 時間グリッド + VAD 境界線 + VAD 無音区間の暗背景」を描く。
- *    playhead はここでは描かず、上位の `<PlayheadOverlay>` に分離する (rAF 駆動の高頻度更新)
- *  - 再描画トリガーは「音声バッファ・話者色・VAD・ズーム・スクロール・トラック高さ・viewport 幅」が変わったときだけ。
- *    これにより 16ms 毎の playhead 更新で重い波形再描画が走らなくなる
+ * 設計:
+ *  - Canvas は viewport 幅ぶんだけ用意して、`left: scrollLeft` で水平方向に「親 div の中で」追従させる。
+ *    トラックコンテナ自体は `timelineWidth` の幅を持つので、画面を超えた領域はスクロールで露出する。
+ *  - 描画範囲は「現在の scrollLeft から viewport 幅ぶん」だけにし、毎フレーム全幅を走らせない。
+ *  - 再描画トリガーは依存値の signal を hot path で読むことで成立させる (signals-react-transform が自動最適化)
+ *  - playhead は描かない (上位の `<PlayheadOverlay>` が rAF で別途動かす)。
  */
 /** @useSignals */
 export default function Waveform({ speakerId }: WaveformProps) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-    // ***** 描画の依存値を signal から取り出し、useEffect の deps に渡す *****
-    // (関数内の signal.value 参照だけだと useEffect 依存に乗らないので明示する)
+    // ***** 依存値の取り出し (useEffect deps に効かせるため明示変数化) *****
     const buffer = audioBufferSignal.value;
     const speakerColor = speakers.value.find((item) => item.id === speakerId)?.color ?? '#41A2EC';
     const pps = pixelsPerSecond.value;
     const scrollX = scrollLeft.value;
-    const segmentsSignature = vadSegments.value
-        .map((segment) => `${segment.startSec.toFixed(3)}-${segment.endSec.toFixed(3)}`)
-        .join('|');
+    const segments = vadSegments.value;
     const canvasWidth = timelineCanvasWidth.value;
     const height = trackHeight.value;
     const duration = durationSec.value;
@@ -50,21 +48,28 @@ export default function Waveform({ speakerId }: WaveformProps) {
         if (canvas === null || buffer === null) {
             return;
         }
+        // canvas 要素のサイズはこの useEffect 内で確実に再評価する
         drawWaveform(canvas, {
             buffer,
             color: speakerColor,
             pixelsPerSecond: pps,
             scrollLeft: scrollX,
-            vadSegmentsList: vadSegments.value,
+            vadSegmentsList: segments,
             duration,
+            cssWidth: Math.max(1, canvasWidth),
+            cssHeight: Math.max(1, height),
         });
-    }, [buffer, speakerColor, pps, scrollX, canvasWidth, height, duration, viewport, segmentsSignature]);
+    }, [buffer, speakerColor, pps, scrollX, canvasWidth, height, duration, viewport, segments]);
 
     return (
         <canvas
             ref={canvasRef}
-            className="pointer-events-none absolute top-0 h-full"
-            style={{ left: scrollX, width: canvasWidth }}
+            className="pointer-events-none absolute top-0"
+            style={{
+                left: scrollX,
+                width: canvasWidth,
+                height: height,
+            }}
         />
     );
 }
@@ -77,6 +82,8 @@ type DrawOptions = {
     scrollLeft: number;
     vadSegmentsList: { startSec: number; endSec: number; confidence: number }[];
     duration: number;
+    cssWidth: number;
+    cssHeight: number;
 };
 
 
@@ -84,22 +91,20 @@ type DrawOptions = {
  * Canvas に対する実描画ルーチン。
  *
  * 描画レイヤーは下から順に:
- *  1. 基本背景 (暗いグレー)
- *  2. VAD 無音区間に当たる時間帯だけ、わずかに暗い背景を重ねる
+ *  1. 基本背景
+ *  2. VAD 無音区間 (= 発話判定なし) にうっすら暗背景を重ねる
  *  3. 主要時間グリッド
  *  4. VAD 境界線 (話者色の半透明)
  *  5. 波形
  */
 function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
-    const { buffer, color, pixelsPerSecond, scrollLeft, vadSegmentsList, duration } = options;
+    const { buffer, color, pixelsPerSecond, scrollLeft, vadSegmentsList, duration, cssWidth, cssHeight } = options;
     const context = canvas.getContext('2d');
     if (context === null) {
         return;
     }
 
     const devicePixelRatio = window.devicePixelRatio || 1;
-    const cssWidth = canvas.clientWidth;
-    const cssHeight = canvas.clientHeight;
     const physicalWidth = Math.max(1, Math.floor(cssWidth * devicePixelRatio));
     const physicalHeight = Math.max(1, Math.floor(cssHeight * devicePixelRatio));
     if (canvas.width !== physicalWidth || canvas.height !== physicalHeight) {
@@ -119,20 +124,17 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
     context.fillRect(0, 0, cssWidth, cssHeight);
 
     // ***** Step 2: VAD 無音区間の暗背景 *****
-    // 設計意図: VAD で発話と判定された区間 *以外* (= 無音区間) をうっすら暗く塗ることで、
-    // 「波形は普通に見える程度に少し暗く、通常区間との差が分かる」表現にする。
-    // 選択範囲 (色付き矩形) はこの上に重ねるので、選択しても矩形の色は変わらない
+    // 発話区間「以外」に暗背景を重ねて、可読性を上げつつ波形は読める強さに留める
     context.fillStyle = 'rgba(0, 0, 0, 0.28)';
     let previousEndSec = 0;
     for (const segment of vadSegmentsList) {
         if (segment.startSec > previousEndSec) {
-            paintSilenceRange(context, previousEndSec, segment.startSec, visibleStartSec, pixelsPerSecond, scrollLeft, cssWidth, cssHeight);
+            paintSilenceRange(context, previousEndSec, segment.startSec, pixelsPerSecond, scrollLeft, cssWidth, cssHeight);
         }
         previousEndSec = Math.max(previousEndSec, segment.endSec);
     }
-    // 末尾の無音 (最後の発話 → 音声終了)
     if (previousEndSec < duration) {
-        paintSilenceRange(context, previousEndSec, duration, visibleStartSec, pixelsPerSecond, scrollLeft, cssWidth, cssHeight);
+        paintSilenceRange(context, previousEndSec, duration, pixelsPerSecond, scrollLeft, cssWidth, cssHeight);
     }
 
     // ***** Step 3: 主要時間グリッド *****
@@ -174,6 +176,9 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
     for (let x = 0; x < cssWidth; x += 1) {
         const startSample = Math.floor((visibleStartSec + x / pixelsPerSecond) * sampleRate);
         const endSample = Math.min(channel.length, Math.floor((visibleStartSec + (x + 1) / pixelsPerSecond) * sampleRate));
+        if (startSample < 0 || startSample >= channel.length) {
+            continue;
+        }
         let minValue = 0;
         let maxValue = 0;
         for (let index = startSample; index < endSample; index += 1) {
@@ -201,7 +206,6 @@ function paintSilenceRange(
     context: CanvasRenderingContext2D,
     startSec: number,
     endSec: number,
-    visibleStartSec: number,
     pixelsPerSecond: number,
     scrollLeft: number,
     cssWidth: number,
@@ -215,6 +219,4 @@ function paintSilenceRange(
     const clampedStartX = Math.max(0, startX);
     const clampedEndX = Math.min(cssWidth, endX);
     context.fillRect(clampedStartX, 0, clampedEndX - clampedStartX, cssHeight);
-    // visibleStartSec は将来的に「画面外の処理を省略する判定」に使う想定なので参照しておく (no-op)
-    void visibleStartSec;
 }

@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import EditorScreen from '~/components/editor/EditorScreen';
 import ExportDialog from '~/components/editor/ExportDialog';
 import ReturnStartDialog from '~/components/editor/ReturnStartDialog';
+import ShortcutDialog from '~/components/editor/ShortcutDialog';
 import SpeakerDefinitionDialog from '~/components/SpeakerDefinitionDialog';
 import PreprocessDialog from '~/components/start/PreprocessDialog';
 import StartScreen from '~/components/start/StartScreen';
@@ -83,6 +84,7 @@ export default function Index() {
             />
             <ExportDialog />
             <ReturnStartDialog />
+            <ShortcutDialog />
         </main>
     );
 }
