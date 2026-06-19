@@ -1,5 +1,4 @@
 import { Slider, Tooltip } from '@heroui/react';
-import { Icon } from '@iconify-icon/react';
 
 import {
     MAX_PIXELS_PER_SECOND,
@@ -11,30 +10,26 @@ import { pixelsPerSecond, trackHeight } from '~/stores/editor';
 
 
 /**
- * タイムライン右下に常時浮かぶ縦横ズームコントロール。
+ * タイムライン右下に固定で浮かぶ縦横ズームコントロール。
  *
  * 設計意図:
- *  - 縦スライダー (トラック高さ) は縦方向に伸ばし、横スライダー (時間軸) は横方向に伸ばす。
- *    「直角定規」のように向きと操作方向が一致することで直感的になる。
- *  - 上に「アイコン」を載せて、何のスライダーかを瞬時に区別できるようにする
+ *  - 縦スライダー (トラック高さ) は画面の **右辺** に沿って縦方向に伸びる
+ *  - 横スライダー (時間軸) は画面の **下辺** に沿って横方向に伸びる
+ *  - 角を共有する「逆 L 字」配置。スクロールバーの隣に座って、操作する軸と伸びる方向が一致する。
+ *  - 囲み枠やバックドロップは敷かず、スライダーそのものだけを置いて視界を邪魔しない
  */
 /** @useSignals */
 export default function FloatingZoom() {
     return (
-        <div
-            className="pointer-events-auto absolute bottom-4 right-4 z-30 flex items-end gap-3 rounded-xl border border-app bg-app-light/95 p-3 shadow-card backdrop-blur"
-            role="group"
-            aria-label="タイムラインズーム"
-        >
-            {/* ***** 縦スライダー (トラック高さ) ***** */}
+        <>
+            {/* ***** 縦スライダー: 右辺に沿って縦に伸ばす ***** */}
             <Tooltip content="縦方向ズーム (トラック高さ)" placement="left">
-                <div className="flex flex-col items-center gap-2">
-                    <Icon icon="solar:posts-carousel-vertical-bold" width={16} className="text-app-light" />
+                <div className="pointer-events-auto absolute bottom-6 right-3 z-30">
                     <Slider
                         aria-label="縦方向ズーム"
                         size="sm"
                         orientation="vertical"
-                        className="h-32"
+                        className="h-40"
                         minValue={MIN_TRACK_HEIGHT}
                         maxValue={MAX_TRACK_HEIGHT}
                         step={4}
@@ -48,13 +43,13 @@ export default function FloatingZoom() {
                 </div>
             </Tooltip>
 
-            {/* ***** 横スライダー (時間軸) ***** */}
+            {/* ***** 横スライダー: 下辺に沿って横に伸ばす ***** */}
             <Tooltip content="横方向ズーム (タイムライン)" placement="top">
-                <div className="flex flex-col items-center gap-2">
+                <div className="pointer-events-auto absolute bottom-3 right-12 z-30">
                     <Slider
                         aria-label="横方向ズーム"
                         size="sm"
-                        className="w-48"
+                        className="w-56"
                         minValue={MIN_PIXELS_PER_SECOND}
                         maxValue={MAX_PIXELS_PER_SECOND}
                         step={4}
@@ -66,9 +61,8 @@ export default function FloatingZoom() {
                             }
                         }}
                     />
-                    <Icon icon="solar:expand-arrows-bold" width={16} className="text-app-light" />
                 </div>
             </Tooltip>
-        </div>
+        </>
     );
 }
