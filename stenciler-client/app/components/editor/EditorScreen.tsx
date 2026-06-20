@@ -49,6 +49,26 @@ export default function EditorScreen() {
         return () => window.removeEventListener('resize', updateViewport);
     }, []);
 
+    useEffect(() => {
+        const node = trackContainerRef.current;
+        if (node === null) {
+            return;
+        }
+        // Cmd/Ctrl + ホイールでズームするときは縦スクロールを抑止する (passive: false が必要)
+        const onWheel = (event: WheelEvent) => {
+            if (event.ctrlKey === true || event.metaKey === true) {
+                event.preventDefault();
+                const delta = event.deltaY < 0 ? 12 : -12;
+                pixelsPerSecond.value = Math.min(
+                    MAX_PIXELS_PER_SECOND,
+                    Math.max(MIN_PIXELS_PER_SECOND, pixelsPerSecond.value + delta),
+                );
+            }
+        };
+        node.addEventListener('wheel', onWheel, { passive: false });
+        return () => node.removeEventListener('wheel', onWheel);
+    }, []);
+
     // signal の値変更を scrollContainer の物理スクロール位置に反映する (自動ページめくり用)
     const desiredScrollLeft = scrollLeft.value;
     useEffect(() => {
@@ -71,20 +91,11 @@ export default function EditorScreen() {
             <div className="relative flex-1 overflow-hidden">
                 <div
                     ref={trackContainerRef}
+                    data-track-scroll-container
                     className="scrollbar-wide absolute inset-0 overflow-auto"
                     onScroll={(event) => {
                         scrollLeft.value = event.currentTarget.scrollLeft;
                         viewportWidth.value = event.currentTarget.clientWidth;
-                    }}
-                    onWheel={(event) => {
-                        if (event.ctrlKey === true || event.metaKey === true) {
-                            event.preventDefault();
-                            const delta = event.deltaY < 0 ? 12 : -12;
-                            pixelsPerSecond.value = Math.min(
-                                MAX_PIXELS_PER_SECOND,
-                                Math.max(MIN_PIXELS_PER_SECOND, pixelsPerSecond.value + delta),
-                            );
-                        }
                     }}
                 >
                     {/* トラックを縦に並べるラッパ: 実幅を timelineWidth + ヘッダー幅で持たせる */}

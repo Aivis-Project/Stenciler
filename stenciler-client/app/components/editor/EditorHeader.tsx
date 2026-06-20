@@ -9,7 +9,6 @@ import {
     isExportDialogOpen,
     isPaused,
     isPlaying,
-    isProjectDirty,
     isReturnStartDialogOpen,
     isSaving,
     isShortcutDialogOpen,
@@ -22,9 +21,8 @@ import {
 } from '~/stores/editor';
 import { formatTime } from '~/utils/format';
 import { redo, undo } from '~/utils/history';
-import { pausePlayback, togglePlayStop } from '~/utils/playback';
+import { pausePlayback, seekToProjectEnd, seekToProjectStart, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
-import { returnToStartScreen } from '~/utils/start';
 
 
 /**
@@ -41,11 +39,7 @@ export default function EditorHeader() {
     };
 
     const onReturnStart = () => {
-        if (isProjectDirty.value === true) {
-            isReturnStartDialogOpen.value = true;
-        } else {
-            returnToStartScreen();
-        }
+        isReturnStartDialogOpen.value = true;
     };
 
     const canUndo = historyUndoStack.value.length > 0;
@@ -79,6 +73,26 @@ export default function EditorHeader() {
             {/* ***** 中央ブロック: 再生コントロール + 時刻 + スナップ ***** */}
             <div className="mx-auto flex items-center gap-3">
                 <div className="flex items-center gap-1.5">
+                    <Tooltip content="プロジェクト先頭へ移動 (Ctrl/Cmd+Shift+←)">
+                        <Button
+                            isIconOnly
+                            variant="flat"
+                            aria-label="プロジェクト先頭へ移動"
+                            onPress={seekToProjectStart}
+                        >
+                            <Icon icon="solar:skip-previous-bold" width={20} />
+                        </Button>
+                    </Tooltip>
+                    <Tooltip content="プロジェクト末尾へ移動 (Ctrl/Cmd+Shift+→)">
+                        <Button
+                            isIconOnly
+                            variant="flat"
+                            aria-label="プロジェクト末尾へ移動"
+                            onPress={seekToProjectEnd}
+                        >
+                            <Icon icon="solar:skip-next-bold" width={20} />
+                        </Button>
+                    </Tooltip>
                     <Tooltip content={isPlaying.value === true ? '停止 (Space)' : '再生 (Space)'}>
                         <Button
                             isIconOnly

@@ -16,27 +16,25 @@ import {
  *  - 16ms 毎に signal.value を React 経由でレンダリングし直すと、波形 (Canvas) の再描画も巻き込んで重い。
  *  - そこで playhead は signal 購読を切り離し、生 DOM への style.transform 書き換えだけにする。
  *    描画は requestAnimationFrame ループで自前駆動して、ブラウザの描画フレームに乗せる。
- *  - これにより波形は「ズーム・スクロール・話者色変更」のときだけ描き直しでよくなり、
- *    プレイヘッドだけが毎フレーム動く形にできる
+ *  - 灰色の編集カーソル (playbackStartSec) と水色の再生位置線 (playheadSec) を重ね、
+ *    停止中は同位置で水色が上、再生中は水色だけが進む
  */
 export default function PlayheadOverlay() {
+    const editCursorRef = useRef<HTMLDivElement | null>(null);
     const playheadRef = useRef<HTMLDivElement | null>(null);
-    const startMarkerRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
         let animationFrameId = 0;
         const update = () => {
             const pps = pixelsPerSecond.value;
             const sx = scrollLeft.value;
-            // playhead を実画面上の位置に直接書く (React 経由しない)
+            const editCursorNode = editCursorRef.current;
+            if (editCursorNode !== null) {
+                editCursorNode.style.transform = `translateX(${playbackStartSec.value * pps - sx}px)`;
+            }
             const playheadNode = playheadRef.current;
             if (playheadNode !== null) {
                 playheadNode.style.transform = `translateX(${playheadSec.value * pps - sx}px)`;
-            }
-            const startMarkerNode = startMarkerRef.current;
-            if (startMarkerNode !== null) {
-                // 再生開始位置 (DAW 流の Stop で戻る場所) を薄い縦線で示す
-                startMarkerNode.style.transform = `translateX(${playbackStartSec.value * pps - sx}px)`;
             }
             animationFrameId = requestAnimationFrame(update);
         };
@@ -50,16 +48,16 @@ export default function PlayheadOverlay() {
             style={{ width: timelineWidth.value }}
             aria-hidden
         >
-            {/* 再生開始時の位置を示す薄い縦線 (DAW で言う Stop で戻る場所のマーカー) */}
+            {/* 編集カーソルの縦線 (逆三角はルーラー側だけに描く) */}
             <div
-                ref={startMarkerRef}
-                className="absolute top-0 h-full w-px bg-app-primary/35"
+                ref={editCursorRef}
+                className="absolute top-0 z-[1] h-full w-px bg-gray-400/75"
                 style={{ left: 0, willChange: 'transform' }}
             />
-            {/* メインの再生バー */}
+            {/* 再生位置の水色線 (停止中は編集カーソルの上に重なる) */}
             <div
                 ref={playheadRef}
-                className="absolute top-0 h-full w-[2px] bg-app-primary"
+                className="absolute top-0 z-[2] h-full w-[2px] bg-app-primary"
                 style={{ left: 0, willChange: 'transform', boxShadow: '0 0 8px rgba(65, 162, 236, 0.55)' }}
             />
         </div>

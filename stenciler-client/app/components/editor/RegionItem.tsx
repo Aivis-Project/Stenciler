@@ -12,7 +12,7 @@ import {
     selectedRegionId,
 } from '~/stores/editor';
 import { pushHistory } from '~/utils/history';
-import { deleteRegion } from '~/utils/regions';
+import { deleteRegion, finalizeRegionOverlap, resolveSpeakerIdFromClientY } from '~/utils/regions';
 import { snapSecond } from '~/utils/snapping';
 
 import styles from './RegionItem.module.scss';
@@ -31,7 +31,7 @@ type RegionItemProps = {
  *
  * 機能:
  *  - クリックで選択
- *  - 本体ドラッグで移動 (グローバルに `cursor: grabbing` を適用)
+ *  - 本体ドラッグで移動 (グローバルに `cursor: grabbing` を適用。上下ドラッグで別トラックへ移動可能)
  *  - 左右つまみドラッグでリサイズ (グローバルに `cursor: ew-resize` を適用)
  *  - 右クリックで削除メニューを開く (バックドロップでクリック貫通を防ぐ)
  *  - ドラッグ中は確定前の値をリアルタイム反映 (mouseup を待たない)
@@ -46,6 +46,7 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const dragOriginalEndRef = useRef(0);
     const hasMovedRef = useRef(false);
     const contextMenu = useRef<HTMLDivElement | null>(null);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
 
     // 右クリックメニュー (ローカル signal で開閉と座標を管理)
     const menuStateRef = useRef(signal<{ visible: boolean; x: number; y: number }>({ visible: false, x: 0, y: 0 }));
@@ -55,6 +56,45 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const pps = pixelsPerSecond.value;
     const leftPx = region.startSec * pps;
     const widthPx = Math.max(4, (region.endSec - region.startSec) * pps);
+
+    const cleanupDocumentDrag = () => {
+        if (dragCleanupRef.current !== null) {
+            dragCleanupRef.current();
+            dragCleanupRef.current = null;
+        }
+    };
+
+    const finishDrag = () => {
+        isDragging.current = false;
+        dragRoleRef.current = null;
+        draggingCursor.value = 'none';
+        cleanupDocumentDrag();
+        if (hasMovedRef.current === true) {
+            finalizeRegionOverlap(region.id);
+            pushHistory();
+        }
+    };
+
+    const applyMoveDrag = (clientX: number, clientY: number) => {
+        const deltaSec = (clientX - dragStartXRef.current) / pixelsPerSecond.value;
+        if (Math.abs(deltaSec) > 0) {
+            hasMovedRef.current = true;
+        }
+        const originalStart = dragOriginalStartRef.current;
+        const originalEnd = dragOriginalEndRef.current;
+        const length = originalEnd - originalStart;
+        const total = durationSec.value;
+        const rawStart = Math.min(Math.max(0, originalStart + deltaSec), total - length);
+        const snappedStart = snapSecond(rawStart, region.id);
+        const clampedStart = Math.min(Math.max(0, snappedStart), total - length);
+        const targetSpeakerId = resolveSpeakerIdFromClientY(clientY);
+        applyLiveRegion(
+            region.id,
+            clampedStart,
+            clampedStart + length,
+            targetSpeakerId ?? region.speakerId,
+        );
+    };
 
     // ***** ドラッグ系の共通処理 *****
     const beginDrag = (event: React.PointerEvent<HTMLDivElement>, role: 'move' | 'resize-left' | 'resize-right') => {
@@ -72,13 +112,32 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         dragOriginalStartRef.current = region.startSec;
         dragOriginalEndRef.current = region.endSec;
         hasMovedRef.current = false;
-        (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
-        // グローバルカーソルを統一 (ドラッグ中はマウスがどこにあっても見た目を変えない)
         draggingCursor.value = role === 'move' ? 'grabbing' : 'ew-resize';
+
+        if (role === 'move') {
+            // 別トラックへ移動するとき DOM が入れ替わるため、document レベルで追従する
+            const onDocPointerMove = (pointerEvent: PointerEvent) => {
+                applyMoveDrag(pointerEvent.clientX, pointerEvent.clientY);
+            };
+            const onDocPointerEnd = () => {
+                finishDrag();
+            };
+            document.addEventListener('pointermove', onDocPointerMove);
+            document.addEventListener('pointerup', onDocPointerEnd);
+            document.addEventListener('pointercancel', onDocPointerEnd);
+            dragCleanupRef.current = () => {
+                document.removeEventListener('pointermove', onDocPointerMove);
+                document.removeEventListener('pointerup', onDocPointerEnd);
+                document.removeEventListener('pointercancel', onDocPointerEnd);
+            };
+            return;
+        }
+
+        (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
     };
 
-    const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-        if (isDragging.current === false) {
+    const onResizePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (isDragging.current === false || dragRoleRef.current === 'move') {
             return;
         }
         const deltaSec = (event.clientX - dragStartXRef.current) / pixelsPerSecond.value;
@@ -89,13 +148,7 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         const originalEnd = dragOriginalEndRef.current;
         const role = dragRoleRef.current;
         const total = durationSec.value;
-        if (role === 'move') {
-            const length = originalEnd - originalStart;
-            const rawStart = Math.min(Math.max(0, originalStart + deltaSec), total - length);
-            const snappedStart = snapSecond(rawStart, region.id);
-            const clampedStart = Math.min(Math.max(0, snappedStart), total - length);
-            applyLiveRegion(region.id, clampedStart, clampedStart + length);
-        } else if (role === 'resize-left') {
+        if (role === 'resize-left') {
             const rawStart = Math.min(Math.max(0, originalStart + deltaSec), originalEnd - REGION_MIN_LENGTH_SEC);
             const snappedStart = snapSecond(rawStart, region.id);
             const clampedStart = Math.min(Math.max(0, snappedStart), originalEnd - REGION_MIN_LENGTH_SEC);
@@ -108,17 +161,15 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         }
     };
 
-    const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-        if (isDragging.current === false) {
+    const onResizePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (isDragging.current === false || dragRoleRef.current === 'move') {
             return;
         }
         isDragging.current = false;
         dragRoleRef.current = null;
         (event.target as HTMLElement).releasePointerCapture?.(event.pointerId);
         draggingCursor.value = 'none';
-        // ドラッグなしの単純クリックでは履歴を積まない
         if (hasMovedRef.current === true) {
-            // 確定時にだけ履歴を積む。ライブ更新時には積まない (連続更新で履歴が溢れるため)
             pushHistory();
         }
     };
@@ -156,6 +207,16 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [menuState, menuState.value.visible]);
 
+    useEffect(() => {
+        return () => {
+            // 別トラックへ移動したときはコンポーネントが入れ替わるが、document リスナーは維持する
+            if (dragRoleRef.current === 'move' && isDragging.current === true) {
+                return;
+            }
+            cleanupDocumentDrag();
+        };
+    }, []);
+
     return (
         <>
             <div
@@ -175,8 +236,6 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                     // 中央 = 移動。左/右つまみは下のハンドルで stopPropagation する
                     beginDrag(event, 'move');
                 }}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
                 onClick={(event) => {
                     event.stopPropagation();
                     selectedRegionId.value = region.id;
@@ -187,24 +246,21 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                     role="presentation"
                     className={`${styles['region__handle']} ${styles['region__handle--left']}`}
                     onPointerDown={(event) => beginDrag(event, 'resize-left')}
-                    onPointerMove={onPointerMove}
-                    onPointerUp={onPointerUp}
+                    onPointerMove={onResizePointerMove}
+                    onPointerUp={onResizePointerUp}
                 />
                 <div
                     role="presentation"
                     className={`${styles['region__handle']} ${styles['region__handle--right']}`}
                     onPointerDown={(event) => beginDrag(event, 'resize-right')}
-                    onPointerMove={onPointerMove}
-                    onPointerUp={onPointerUp}
+                    onPointerMove={onResizePointerMove}
+                    onPointerUp={onResizePointerUp}
                 />
             </div>
 
             {/* ***** 右クリックコンテキストメニュー + クリック貫通防止のバックドロップ ***** */}
             {menuState.value.visible === true && (
                 <>
-                    {/* バックドロップ: 画面全体を覆い、全 pointer 系イベントを吸収する。
-                        - onPointerDown/onMouseDown/onContextMenu/onClick: 全部 stopPropagation + capture せず閉じる
-                        - そもそも下のトラックは onPointerDown を listen しているので、まず pointerdown を吸収する */}
                     <div
                         className={styles['region-context-menu-backdrop']}
                         role="presentation"
@@ -270,10 +326,19 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
  * ドラッグ中の「mousemove に追従する」リージョン書き換え。
  * 履歴は積まずに regions だけ直接書き換える (確定時にまとめて push する)
  */
-function applyLiveRegion(regionId: string, startSec: number, endSec: number): void {
-    regions.value = regions.value.map((region) => (
-        region.id === regionId
-            ? { ...region, startSec: Number(startSec.toFixed(3)), endSec: Number(endSec.toFixed(3)) }
-            : region
-    ));
+function applyLiveRegion(regionId: string, startSec: number, endSec: number, speakerId?: string): void {
+    regions.value = regions.value.map((item) => {
+        if (item.id !== regionId) {
+            return item;
+        }
+        const next = {
+            ...item,
+            startSec: Number(startSec.toFixed(3)),
+            endSec: Number(endSec.toFixed(3)),
+        };
+        if (speakerId !== undefined) {
+            next.speakerId = speakerId;
+        }
+        return next;
+    });
 }

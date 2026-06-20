@@ -42,6 +42,8 @@ function buildGroups(isMac: boolean): ShortcutGroup[] {
                 { keys: [`${ctrl}`, '←', '→'], description: '5秒シーク' },
                 { keys: ['Shift', '←', '→'], description: '10秒シーク' },
                 { keys: [`${alt}`, '←', '→'], description: '30秒シーク' },
+                { keys: [`${ctrl}`, 'Shift', '←'], description: 'プロジェクト先頭へ移動' },
+                { keys: [`${ctrl}`, 'Shift', '→'], description: 'プロジェクト末尾へ移動' },
             ],
         },
         {
@@ -64,12 +66,13 @@ function buildGroups(isMac: boolean): ShortcutGroup[] {
         {
             title: 'タイムライン操作',
             rows: [
-                { keys: ['+', '='], description: '横方向にズームイン' },
+                { keys: ['+ (Shift + ;)'], description: '横方向にズームイン' },
+                { keys: ['+ (Shift + =)'], description: '横方向にズームイン' },
                 { keys: ['-'], description: '横方向にズームアウト' },
-                { keys: [`${ctrl}`, 'ホイール'], description: 'マウスホイールでズーム' },
+                { keys: [`${ctrl}`, 'ホイール'], description: 'マウスホイールでズーム (このとき縦スクロールは無効)' },
                 { keys: ['ドラッグ'], description: 'トラック上をドラッグして選択範囲を作成' },
                 { keys: ['つまみドラッグ'], description: '左右端をドラッグしてリージョンの長さを変更' },
-                { keys: ['本体ドラッグ'], description: 'リージョン本体をドラッグして移動' },
+                { keys: ['本体ドラッグ'], description: 'リージョン本体をドラッグして移動 (上下で別トラックへ移動可能)' },
             ],
         },
     ];
@@ -94,9 +97,9 @@ export default function ShortcutDialog() {
             <ModalContent>
                 <ModalHeader>
                     <div className="flex flex-col">
-                        <span>ショートカット一覧</span>
+                        <span>キーボードショートカット一覧</span>
                         <span className="text-sm font-normal text-app-placeholder">
-                            DAW 操作と同じ感覚で素早くアノテーションするためのキー一覧です
+                            DAW に近い操作感覚で素早くアノテーションするためのキーボードショートカット一覧です
                         </span>
                     </div>
                 </ModalHeader>

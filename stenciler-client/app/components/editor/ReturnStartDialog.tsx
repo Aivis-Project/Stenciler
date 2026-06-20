@@ -8,12 +8,13 @@ import { returnToStartScreen } from '~/utils/start';
 
 
 /**
- * 開始画面に戻る際の「未保存変更を破棄するか」確認ダイアログ。
- * 保存済みなら表示されない (ヘッダー側で直接 returnToStartScreen を呼ぶ)
+ * 開始画面に戻る際の確認ダイアログ。
+ * 保存状態に関わらず常に表示し、誤操作による離脱を防ぐ
  */
 /** @useSignals */
 export default function ReturnStartDialog() {
     const { show: showSnackbar } = useSnackbar();
+    const isDirty = isProjectDirty.value === true;
 
     return (
         <Modal
@@ -24,7 +25,9 @@ export default function ReturnStartDialog() {
                 <ModalHeader>開始画面に戻る</ModalHeader>
                 <ModalBody>
                     <p className="text-sm leading-7 text-app-light">
-                        未保存のプロジェクト変更があります。開始画面に戻る前に保存するか、このまま変更を破棄してください。
+                        {isDirty === true
+                            ? '未保存のプロジェクト変更があります。開始画面に戻る前にプロジェクトを保存してください。'
+                            : '開始画面に戻ります。エディタの作業状態は失われます。'}
                     </p>
                 </ModalBody>
                 <ModalFooter>
@@ -46,11 +49,11 @@ export default function ReturnStartDialog() {
                         }}
                     >保存して戻る</Button>
                     <Button
-                        color="danger"
+                        color={isDirty === true ? 'danger' : 'primary'}
                         variant="flat"
-                        startContent={<Icon icon="solar:trash-bin-trash-bold" width={18} />}
+                        startContent={<Icon icon={isDirty === true ? 'solar:trash-bin-trash-bold' : 'solar:arrow-left-bold'} width={18} />}
                         onPress={returnToStartScreen}
-                    >破棄して戻る</Button>
+                    >{isDirty === true ? '破棄して戻る' : '戻る'}</Button>
                 </ModalFooter>
             </ModalContent>
         </Modal>

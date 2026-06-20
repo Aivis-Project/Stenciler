@@ -14,7 +14,7 @@ import {
     playheadSec,
 } from '~/stores/editor';
 import { redo, undo } from '~/utils/history';
-import { pausePlayback, seek, togglePlayStop } from '~/utils/playback';
+import { pausePlayback, seek, seekToProjectEnd, seekToProjectStart, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
 import { beginPushToTalk, deleteSelectedRegion, endPushToTalk } from '~/utils/regions';
 
@@ -70,6 +70,17 @@ export function useEditorShortcuts(): void {
 
         const seekRelative = (deltaSec: number): void => {
             seek(Math.max(0, playheadSec.value + deltaSec));
+        };
+
+        const getDigitKey = (event: KeyboardEvent): string | null => {
+            const codeMatch = event.code.match(/^Digit([1-9])$/);
+            if (codeMatch !== null) {
+                return codeMatch[1];
+            }
+            if (/^[1-9]$/.test(event.key)) {
+                return event.key;
+            }
+            return null;
         };
 
         const onKeyDown = (event: KeyboardEvent) => {
@@ -131,6 +142,15 @@ export function useEditorShortcuts(): void {
             // ***** 矢印キーシーク (修飾キーで秒数が変わる) *****
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
+                // Ctrl/Cmd + Shift + 左右: プロジェクト先頭 / 末尾へ移動
+                if (isMeta === true && event.shiftKey === true) {
+                    if (event.key === 'ArrowLeft') {
+                        seekToProjectStart();
+                    } else {
+                        seekToProjectEnd();
+                    }
+                    return;
+                }
                 const direction = event.key === 'ArrowRight' ? 1 : -1;
                 // Alt/Option が最大幅 (30秒) なので最初に判定
                 const stepSec = event.altKey === true ? 30 : event.shiftKey === true ? 10 : isMeta === true ? 5 : 1;
@@ -149,36 +169,39 @@ export function useEditorShortcuts(): void {
             }
 
             // ***** Push-to-talk *****
-            if (event.repeat === true) {
-                // 数字キー長押し中の OS リピートは無視 (押下開始時に1度だけ反応すれば良い)
-                return;
-            }
-            if (/^[1-9]$/.test(event.key)) {
-                beginPushToTalk(event.key);
+            const digitKey = getDigitKey(event);
+            if (digitKey !== null) {
+                if (event.repeat === true) {
+                    // 数字キー長押し中の OS リピートは無視 (押下開始時に1度だけ反応すれば良い)
+                    return;
+                }
+                event.preventDefault();
+                beginPushToTalk(digitKey);
             }
         };
 
         const onKeyUp = (event: KeyboardEvent) => {
+            const digitKey = getDigitKey(event);
             // モーダル中でも、開く直前から押されていた push-to-talk だけは取り残さない
             if (isAnyModalOpen() === true) {
-                if (/^[1-9]$/.test(event.key) && activeKeyRegions.value[event.key] !== undefined) {
-                    endPushToTalk(event.key);
+                if (digitKey !== null && activeKeyRegions.value[digitKey] !== undefined) {
+                    endPushToTalk(digitKey);
                 }
                 return;
             }
             if (isTextEntryTarget(event.target) === true) {
                 return;
             }
-            if (/^[1-9]$/.test(event.key)) {
-                endPushToTalk(event.key);
+            if (digitKey !== null) {
+                endPushToTalk(digitKey);
             }
         };
 
-        window.addEventListener('keydown', onKeyDown);
-        window.addEventListener('keyup', onKeyUp);
+        window.addEventListener('keydown', onKeyDown, { capture: true });
+        window.addEventListener('keyup', onKeyUp, { capture: true });
         return () => {
-            window.removeEventListener('keydown', onKeyDown);
-            window.removeEventListener('keyup', onKeyUp);
+            window.removeEventListener('keydown', onKeyDown, { capture: true });
+            window.removeEventListener('keyup', onKeyUp, { capture: true });
         };
     }, [showSnackbar]);
 }

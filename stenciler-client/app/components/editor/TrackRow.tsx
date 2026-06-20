@@ -180,7 +180,7 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         >
             {/* ***** 左側: 話者ヘッダー (左端 sticky で常に見える) ***** */}
             <aside
-                className="sticky left-0 z-20 flex min-w-0 shrink-0 flex-col justify-between border-r border-app bg-app-light/95 px-3 py-3"
+                className="sticky left-0 z-30 flex min-w-0 shrink-0 flex-col justify-between border-r border-app bg-app-light px-3 py-3"
                 style={{ width: TRACK_HEADER_WIDTH, borderLeft: '3px solid ' + speaker.color }}
             >
                 <div className="min-w-0">

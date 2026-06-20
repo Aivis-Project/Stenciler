@@ -1,3 +1,4 @@
+import { TRACK_HEADER_WIDTH } from '~/constants';
 import {
     activeMaskRegions,
     audioBufferSignal,
@@ -8,12 +9,16 @@ import {
     isPaused,
     isPlaying,
     isSnapEnabled,
+    pixelsPerSecond,
     playbackOffsetSec,
     playbackStartedAt,
     playbackStartSec,
     playheadSec,
+    scrollLeft,
     soloSpeakerIds,
+    timelineWidth,
     vadSegments,
+    viewportWidth,
 } from '~/stores/editor';
 
 
@@ -168,16 +173,71 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
 
 
 /**
+ * playhead の位置に合わせてタイムラインの水平スクロールを追従させる。
+ * 再生中は右端付近 (95%) を超えたときだけ 1 ページ分進める
+ */
+export function syncScrollToPlayhead(): void {
+    const visibleWidthPx = Math.max(0, viewportWidth.value - TRACK_HEADER_WIDTH);
+    if (visibleWidthPx <= 0) {
+        return;
+    }
+    const pps = pixelsPerSecond.value;
+    const playheadPx = playheadSec.value * pps;
+    const visibleStartPx = scrollLeft.value;
+    const visibleEndPx = visibleStartPx + visibleWidthPx;
+    const maxScrollLeft = Math.max(0, TRACK_HEADER_WIDTH + timelineWidth.value - viewportWidth.value);
+    const leadingMarginPx = visibleWidthPx * 0.1;
+    const pageAdvancePx = visibleWidthPx * 0.7;
+    // 再生中のページめくり判定: 右端 5% 以内に入ったときだけ (クリックシークとは別の閾値)
+    const playbackFlipMarginPx = visibleWidthPx * 0.05;
+
+    if (isPlaying.value === true) {
+        if (playheadPx > visibleEndPx - playbackFlipMarginPx) {
+            scrollLeft.value = Math.min(maxScrollLeft, scrollLeft.value + pageAdvancePx);
+        }
+        return;
+    }
+
+    // 停止中・一時停止中: 画面外に完全に出たときだけスクロールする (見えている範囲内のクリックでは動かさない)
+    if (playheadPx > visibleEndPx) {
+        scrollLeft.value = Math.min(maxScrollLeft, Math.max(0, playheadPx - leadingMarginPx));
+        return;
+    }
+    if (playheadPx < visibleStartPx) {
+        scrollLeft.value = Math.max(0, playheadPx - leadingMarginPx);
+    }
+}
+
+
+/**
  * シーク (タイムライン上の特定秒に移動)。
- * 再生中であれば、その位置から再生を継続する
+ * 再生中であれば、その位置から再生を継続する。
+ * 停止中・一時停止中は編集カーソル (playbackStartSec) も同じ位置へ動かす
  */
 export function seek(second: number): void {
     const nextSecond = Math.min(Math.max(second, 0), durationSec.value);
     playheadSec.value = nextSecond;
     playbackOffsetSec.value = nextSecond;
+    // 再生していないときは編集カーソル (灰色の線) も追随させる
+    if (isPlaying.value === false) {
+        playbackStartSec.value = nextSecond;
+    }
     if (isPlaying.value === true) {
         void startPlayback(nextSecond);
     }
+    syncScrollToPlayhead();
+}
+
+
+/** プロジェクト先頭 (0 秒) へ移動する */
+export function seekToProjectStart(): void {
+    seek(0);
+}
+
+
+/** プロジェクト末尾へ移動する */
+export function seekToProjectEnd(): void {
+    seek(durationSec.value);
 }
 
 
@@ -207,10 +267,11 @@ export function togglePlayStop(): void {
 
 /**
  * 一時停止 (Pause)。
- * シーク位置は維持したまま再生だけ止める
+ * 再生位置は維持し、編集カーソル (playbackStartSec) もその位置へ移す
  */
 export function pausePlayback(): void {
     stopPlayback(true);
+    playbackStartSec.value = playheadSec.value;
 }
 
 

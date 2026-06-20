@@ -7,6 +7,7 @@ import {
     playheadSec,
     regions,
     selectedRegionId,
+    trackHeight,
 } from '~/stores/editor';
 import Utils from '~/utils';
 import { pushHistory } from '~/utils/history';
@@ -107,6 +108,52 @@ export function deleteRegion(regionId: string): void {
     if (selectedRegionId.value === regionId) {
         selectedRegionId.value = null;
     }
+}
+
+
+/**
+ * 画面座標の Y 位置から、対応する話者 ID を返す。
+ * リージョンを別トラックへドラッグ移動するときに使う
+ * @param clientY ポインタの clientY
+ * @returns 話者 ID。判定できない場合は null
+ */
+export function resolveSpeakerIdFromClientY(clientY: number): string | null {
+    const container = document.querySelector('[data-track-scroll-container]');
+    if (container === null) {
+        return null;
+    }
+    const rect = container.getBoundingClientRect();
+    const localY = clientY - rect.top + container.scrollTop;
+    const speakers = orderedSpeakers.value;
+    if (speakers.length === 0) {
+        return null;
+    }
+    const index = Math.floor(localY / trackHeight.value);
+    if (index < 0) {
+        return speakers[0].id;
+    }
+    if (index >= speakers.length) {
+        return speakers[speakers.length - 1].id;
+    }
+    return speakers[index].id;
+}
+
+
+/**
+ * リージョン移動・リサイズ確定後に、同一話者内の重複を除去する
+ * @param regionId 対象リージョン ID
+ */
+export function finalizeRegionOverlap(regionId: string): void {
+    const region = regions.value.find((item) => item.id === regionId);
+    if (region === undefined) {
+        return;
+    }
+    regions.value = regions.value.filter((item) => (
+        item.id === regionId
+        || item.speakerId !== region.speakerId
+        || item.endSec <= region.startSec
+        || item.startSec >= region.endSec
+    ));
 }
 
 
