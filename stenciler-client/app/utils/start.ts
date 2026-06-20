@@ -178,7 +178,7 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
             historyUndoStack.value = [];
             historyRedoStack.value = [];
             projectFileHandle.value = null;
-            projectFileName.value = `${file.name.replace(/\.[^.]+$/, '')}-stenciler.json`;
+            projectFileName.value = `${file.name.replace(/\.[^.]+$/, '')}.stenciler.json`;
         }
     } catch (error) {
         console.error('Failed to start editor session:', error);

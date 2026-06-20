@@ -37,6 +37,28 @@
     background-color: #41a2ec80;
 }
 
+// ***** ブラウザ標準のフォーカス outline を全要素から外す *****
+// 設計意図: ボタンを押した後やクリックドラッグ後に、要素の周囲に黒い枠が出るとデザインが崩れる。
+// HeroUI のコンポーネントは独自のフォーカススタイル (data-focus-visible) を持つので、それは保持する。
+// それ以外の素の要素 (div / button / input / etc.) は outline を完全に消す
+*:focus,
+*:focus-visible,
+button:focus,
+button:focus-visible,
+[role="button"]:focus,
+[role="button"]:focus-visible,
+[role="slider"]:focus,
+[role="slider"]:focus-visible,
+[tabindex]:focus,
+[tabindex]:focus-visible {
+    outline: none !important;
+    box-shadow: none;
+}
+// ただし HeroUI が独自に提供しているフォーカス可視化は残す
+[data-focus-visible="true"] {
+    outline: revert !important;
+}
+
 // ***** SPA 全体に適用されるスタイル *****
 
 // 配色

@@ -26,16 +26,11 @@ import Waveform from './Waveform';
 /**
  * エディタ全体のレイアウト。
  *
- * 構成:
- *  - 上: ヘッダー (再生・保存・話者設定・ショートカット案内)
- *  - 中: タイムラインルーラー (時刻 + シークバー、本体と同じスクロール量で水平追従)
- *  - 下: 各話者ぶんのトラック行 (波形 + リージョン群)。横は水平スクロール可能
- *  - 重ねて再生プレイヘッド (rAF で動く)
- *  - 右下にフローティング縦横ズーム
- *
  * 設計:
- *  - トラックは `width = TRACK_HEADER_WIDTH + timelineWidth` の実幅を持ち、scrollContainer 内で水平スクロール
- *  - PlayheadOverlay は scrollContainer 直下の絶対配置子。scrollLeft の変化を内部で差し引いて表示
+ *  - playhead overlay は scrollContainer の **外** に出して固定配置する。
+ *    scrollContainer の中に絶対配置すると、絶対要素も中身と一緒にスクロールしてしまい画面外に出てしまう
+ *  - playhead overlay と scrollContainer は同じ親 (track-area-wrapper) を持つ兄弟関係。
+ *    overlay 内部で scrollLeft を読んで位置計算する
  */
 /** @useSignals */
 export default function EditorScreen() {
@@ -55,11 +50,9 @@ export default function EditorScreen() {
     }, []);
 
     // signal の値変更を scrollContainer の物理スクロール位置に反映する (自動ページめくり用)
-    // signals-react-transform が hot path で購読を検知するので、useEffect の依存配列には載せない
-    const trackContainerSetterRef = useRef<HTMLDivElement | null>(null);
     const desiredScrollLeft = scrollLeft.value;
     useEffect(() => {
-        const node = trackContainerSetterRef.current;
+        const node = trackContainerRef.current;
         if (node === null) {
             return;
         }
@@ -74,51 +67,48 @@ export default function EditorScreen() {
 
             <TimelineRuler />
 
-            <div
-                ref={(element) => {
-                    trackContainerRef.current = element;
-                    trackContainerSetterRef.current = element;
-                    if (element !== null) {
-                        viewportWidth.value = Math.max(320, element.clientWidth);
-                    }
-                }}
-                className="scrollbar-wide relative flex-1 overflow-auto"
-                onScroll={(event) => {
-                    scrollLeft.value = event.currentTarget.scrollLeft;
-                    viewportWidth.value = event.currentTarget.clientWidth;
-                }}
-                onWheel={(event) => {
-                    if (event.ctrlKey === true || event.metaKey === true) {
-                        event.preventDefault();
-                        const delta = event.deltaY < 0 ? 12 : -12;
-                        pixelsPerSecond.value = Math.min(
-                            MAX_PIXELS_PER_SECOND,
-                            Math.max(MIN_PIXELS_PER_SECOND, pixelsPerSecond.value + delta),
-                        );
-                    }
-                }}
-            >
-                {/* トラックを縦に並べるラッパ: 実幅を timelineWidth + ヘッダー幅で持たせる */}
+            {/* ***** トラック領域ラッパ: scrollContainer と playhead overlay を兄弟として持つ ***** */}
+            <div className="relative flex-1 overflow-hidden">
                 <div
-                    className="relative"
-                    style={{ width: TRACK_HEADER_WIDTH + timelineWidth.value }}
+                    ref={trackContainerRef}
+                    className="scrollbar-wide absolute inset-0 overflow-auto"
+                    onScroll={(event) => {
+                        scrollLeft.value = event.currentTarget.scrollLeft;
+                        viewportWidth.value = event.currentTarget.clientWidth;
+                    }}
+                    onWheel={(event) => {
+                        if (event.ctrlKey === true || event.metaKey === true) {
+                            event.preventDefault();
+                            const delta = event.deltaY < 0 ? 12 : -12;
+                            pixelsPerSecond.value = Math.min(
+                                MAX_PIXELS_PER_SECOND,
+                                Math.max(MIN_PIXELS_PER_SECOND, pixelsPerSecond.value + delta),
+                            );
+                        }
+                    }}
                 >
-                    {orderedSpeakers.value.map((speaker) => (
-                        <TrackRow
-                            key={speaker.id}
-                            speaker={speaker}
-                            waveformElement={<Waveform speakerId={speaker.id} />}
-                        />
-                    ))}
+                    {/* トラックを縦に並べるラッパ: 実幅を timelineWidth + ヘッダー幅で持たせる */}
+                    <div
+                        className="relative"
+                        style={{ width: TRACK_HEADER_WIDTH + timelineWidth.value }}
+                    >
+                        {orderedSpeakers.value.map((speaker) => (
+                            <TrackRow
+                                key={speaker.id}
+                                speaker={speaker}
+                                waveformElement={<Waveform speakerId={speaker.id} />}
+                            />
+                        ))}
+                    </div>
                 </div>
 
-                {/* ***** 再生位置プレイヘッド: scrollContainer の中で TRACK_HEADER_WIDTH 以降に固定描画 *****
-                    親は scrollContainer (relative)、子内部で scrollLeft を引いて表示位置を計算する */}
+                {/* ***** 再生位置プレイヘッド: scrollContainer の外側 (兄弟) に置く *****
+                    こうしないと scrollContainer 内の絶対要素は中身と一緒に水平方向にスクロールしてしまう */}
                 <div
                     className="pointer-events-none absolute top-0"
                     style={{
                         left: TRACK_HEADER_WIDTH,
-                        width: `calc(100% - ${TRACK_HEADER_WIDTH}px)`,
+                        right: 0,
                         height: orderedSpeakers.value.length * trackHeight.value,
                     }}
                 >

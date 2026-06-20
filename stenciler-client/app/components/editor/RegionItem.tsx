@@ -3,7 +3,14 @@ import { signal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { REGION_MIN_LENGTH_SEC } from '~/constants';
-import { draggingCursor, durationSec, pixelsPerSecond, regions, selectedRegionId } from '~/stores/editor';
+import {
+    draggingCursor,
+    durationSec,
+    isRegionContextMenuOpen,
+    pixelsPerSecond,
+    regions,
+    selectedRegionId,
+} from '~/stores/editor';
 import { pushHistory } from '~/utils/history';
 import { deleteRegion } from '~/utils/regions';
 import { snapSecond } from '~/utils/snapping';
@@ -117,37 +124,36 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     };
 
     // ***** 右クリックメニュー *****
+    const closeMenu = () => {
+        menuState.value = { ...menuState.value, visible: false };
+        isRegionContextMenuOpen.value = false;
+    };
     const openContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
         event.preventDefault();
         event.stopPropagation();
         selectedRegionId.value = region.id;
         menuState.value = { visible: true, x: event.clientX, y: event.clientY };
+        isRegionContextMenuOpen.value = true;
     };
 
     useEffect(() => {
         if (menuState.value.visible === false) {
             return;
         }
-        const onClickAway = (event: MouseEvent) => {
-            if (contextMenu.current !== null && contextMenu.current.contains(event.target as Node) === true) {
-                return;
-            }
-            menuState.value = { ...menuState.value, visible: false };
-        };
         // Escape でも閉じる
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
-                menuState.value = { ...menuState.value, visible: false };
+                closeMenu();
             }
         };
-        window.addEventListener('mousedown', onClickAway);
-        window.addEventListener('contextmenu', onClickAway);
         window.addEventListener('keydown', onKey);
         return () => {
-            window.removeEventListener('mousedown', onClickAway);
-            window.removeEventListener('contextmenu', onClickAway);
             window.removeEventListener('keydown', onKey);
+            // アンマウント / 表示状態リセット時にも global signal をクリア
+            isRegionContextMenuOpen.value = false;
         };
+        // closeMenu はクロージャ参照のため依存に入れない
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [menuState, menuState.value.visible]);
 
     return (
@@ -196,20 +202,36 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
             {/* ***** 右クリックコンテキストメニュー + クリック貫通防止のバックドロップ ***** */}
             {menuState.value.visible === true && (
                 <>
-                    {/* バックドロップ: メニュー外をクリックすると閉じ、その下のトラック onPointerDown には到達させない */}
+                    {/* バックドロップ: 画面全体を覆い、全 pointer 系イベントを吸収する。
+                        - onPointerDown/onMouseDown/onContextMenu/onClick: 全部 stopPropagation + capture せず閉じる
+                        - そもそも下のトラックは onPointerDown を listen しているので、まず pointerdown を吸収する */}
                     <div
                         className={styles['region-context-menu-backdrop']}
                         role="presentation"
-                        onMouseDown={(event) => {
-                            // 自身上でのクリックは「閉じる」だけ。トラックの onPointerDown は発火させない
+                        onPointerDown={(event) => {
                             event.preventDefault();
                             event.stopPropagation();
-                            menuState.value = { ...menuState.value, visible: false };
+                            closeMenu();
+                        }}
+                        onMouseDown={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            closeMenu();
+                        }}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            closeMenu();
                         }}
                         onContextMenu={(event) => {
                             event.preventDefault();
                             event.stopPropagation();
-                            menuState.value = { ...menuState.value, visible: false };
+                            closeMenu();
+                        }}
+                        onWheel={(event) => {
+                            // メニュー表示中はホイールも無効化 (背後のスクロールを誘発させない)
+                            event.preventDefault();
+                            event.stopPropagation();
                         }}
                     />
                     <div
@@ -217,17 +239,20 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                         className={styles['region-context-menu']}
                         style={{ left: menuState.value.x, top: menuState.value.y }}
                         role="menu"
+                        onPointerDown={(event) => event.stopPropagation()}
                         onMouseDown={(event) => event.stopPropagation()}
+                        onContextMenu={(event) => event.preventDefault()}
                     >
                         <button
                             type="button"
                             role="menuitem"
                             className={`${styles['region-context-menu__item']} ${styles['region-context-menu__item--danger']}`}
+                            onPointerDown={(event) => event.stopPropagation()}
                             onMouseDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                                 event.stopPropagation();
-                                menuState.value = { ...menuState.value, visible: false };
                                 deleteRegion(region.id);
+                                closeMenu();
                             }}
                         >
                             <Icon icon="solar:trash-bin-trash-bold" width={16} />

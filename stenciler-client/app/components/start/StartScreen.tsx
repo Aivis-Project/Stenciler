@@ -141,7 +141,7 @@ export default function StartScreen() {
                                 音声がまだ前処理済みでない場合は、必ず先に前処理してから、その出力 FLAC をエディタで使用してください。
                             </p>
                             <Button
-                                className="mt-8 w-full justify-center"
+                                className="mt-5 w-full justify-center"
                                 color="primary"
                                 startContent={<Icon icon="solar:download-bold" width={18} />}
                                 onPress={() => { isPreprocessDialogOpen.value = true; }}

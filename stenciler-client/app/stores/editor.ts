@@ -68,6 +68,9 @@ export const inflightRegion = signal<{
     endSec: number;
 } | null>(null);
 
+/** リージョン右クリックメニューが開いているか (TrackRow がポインタ操作を無視するために購読) */
+export const isRegionContextMenuOpen = signal(false);
+
 // ***** 進行中フラグ *****
 
 /** 出力 (zip 生成 + FLAC エンコード) 実行中か */

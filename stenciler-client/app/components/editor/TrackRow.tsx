@@ -8,6 +8,7 @@ import {
     clusteringSpeakerId,
     inflightRegion,
     isPlaying,
+    isRegionContextMenuOpen,
     pixelsPerSecond,
     regions,
     selectedRegionId,
@@ -87,6 +88,10 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
     const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
         // 通常マウスでないボタン (中 / 右クリック) は無視
         if (event.button !== 0) {
+            return;
+        }
+        // リージョン右クリックメニュー表示中は、貫通したクリックでシークを動かさない
+        if (isRegionContextMenuOpen.value === true) {
             return;
         }
         const rect = event.currentTarget.getBoundingClientRect();
