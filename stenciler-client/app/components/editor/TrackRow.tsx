@@ -181,13 +181,13 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
             {/* ***** 左側: 話者ヘッダー (左端 sticky で常に見える) ***** */}
             <aside
                 className="sticky left-0 z-20 flex min-w-0 shrink-0 flex-col justify-between border-r border-app bg-app-light/95 px-3 py-3"
-                style={{ width: TRACK_HEADER_WIDTH }}
+                style={{ width: TRACK_HEADER_WIDTH, borderLeft: '3px solid ' + speaker.color }}
             >
                 <div className="min-w-0">
                     <div className="flex items-center gap-2">
                         <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: speaker.color }} />
                         <span className="truncate text-sm font-bold">{speaker.name}</span>
-                        <span className="ml-auto text-xs text-app-placeholder">{speaker.order + 1}</span>
+                        <span className="ml-auto text-xs text-app-placeholder">{(speaker.order + 1).toString().padStart(2, '0')}</span>
                     </div>
                     <div className="mt-2 flex gap-2">
                         <Tooltip content="ソロ再生">
@@ -216,7 +216,7 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
                         </Tooltip>
                     </div>
                 </div>
-                <div className="text-xs text-app-placeholder">Push {speaker.order + 1}</div>
+                <div className="text-xs text-app-placeholder">Speaker {(speaker.order + 1).toString().padStart(2, '0')}</div>
             </aside>
 
             {/* ***** 右側: 波形 + リージョン (timelineWidth で実幅を持ち、水平スクロール対象になる) ***** */}

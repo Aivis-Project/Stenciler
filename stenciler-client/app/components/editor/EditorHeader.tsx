@@ -58,6 +58,12 @@ export default function EditorHeader() {
         ].join(' ')}>
             {/* ***** 左ブロック: 取り消し系 ***** */}
             <div className="flex items-center gap-1">
+                <Button
+                    className="mr-2"
+                    variant="flat"
+                    startContent={<Icon icon="solar:restart-bold" width={18} />}
+                    onPress={onReturnStart}
+                >開始画面へ戻る</Button>
                 <Tooltip content="元に戻す (Ctrl/Cmd+Z)">
                     <Button isIconOnly variant="flat" isDisabled={canUndo === false} aria-label="元に戻す" onPress={undo}>
                         <Icon icon="solar:undo-left-bold" width={20} />
@@ -115,11 +121,6 @@ export default function EditorHeader() {
 
             {/* ***** 右ブロック: 戻る・保存・出力・話者設定 ***** */}
             <div className="flex items-center gap-2">
-                <Button
-                    variant="flat"
-                    startContent={<Icon icon="solar:restart-bold" width={18} />}
-                    onPress={onReturnStart}
-                >開始画面へ戻る</Button>
                 <Button
                     color="primary"
                     isLoading={isSaving.value}
