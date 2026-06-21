@@ -46,7 +46,8 @@ export const vadapi = <ThrowOnError extends boolean = true>(options: Options<Vad
 /**
  * Preprocessapi
  * FireRedVAD と pyln で音声を前処理し、FLAC として返します。<br>
- * 長い無音は5秒へ短縮し、以後のアノテーション対象音声として扱います。
+ * 2.5秒以上の無音は中間からのみ削って2.0秒に短縮し、以後のアノテーション対象音声として扱います。<br>
+ * VAD で拾えない余韻を温存するため、無音区間の左右1.0秒ずつは必ず残します。
  *
  * Args:
  * audio (UploadFile): 音声ファイル

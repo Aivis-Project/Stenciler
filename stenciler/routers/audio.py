@@ -31,12 +31,12 @@ router = APIRouter(
 FIREREDVAD_REPO_ID = 'FireRedTeam/FireRedVAD'
 FIREREDVAD_SAMPLE_RATE = 16000
 TARGET_LOUDNESS_LUFS = -23.0
-# VAD で検出した無音 (発話と発話の間) が以下を超えたら短縮対象にする
-## 設計意図: 3秒以上の無音は冗長で、エディタ上で再生やシークを繰り返す際の作業負荷が高いため短縮する
-LONG_SILENCE_THRESHOLD_SECONDS = 3.0
+# VAD で検出した無音 (発話と発話の間) が以下以上なら短縮対象にする
+## 設計意図: 2.5秒以上の無音は冗長で、エディタ上で再生やシークを繰り返す際の作業負荷が高いため短縮する
+LONG_SILENCE_THRESHOLD_SECONDS = 2.5
 # 短縮後に残す無音の合計秒数 (中間から削り、左右にバランスして残す)
-## 設計意図: 完全に0秒に詰めると話者交代の間が突然になり聞き取りづらいので 2.5秒残す
-TRIMMED_SILENCE_SECONDS = 2.5
+## 設計意図: 完全に0秒に詰めると話者交代の間が突然になり聞き取りづらいので2.0秒残す
+TRIMMED_SILENCE_SECONDS = 2.0
 CLUSTER_WINDOW_SECONDS = 4.0
 CLUSTER_ASSIGN_MIN_COSINE = 0.52
 
@@ -219,7 +219,7 @@ def _TrimLongSilences(
     segments: list[VADSegment],
 ) -> NDArray[np.float32]:
     """
-    3秒以上の無音を 2.5秒へ短縮する。中間からのみ削り、左右の余韻は必ず残す。
+    2.5秒以上の無音を2.0秒へ短縮する。中間からのみ削り、左右の余韻は必ず残す。
 
     Args:
         audio (NDArray[np.float32]): mono 音声
@@ -249,11 +249,11 @@ def _TrimLongSilences(
             keep_ranges.append((gap_start_sec, gap_end_sec))
             return
 
-        # 長い無音は「中間から」だけ削って 2.5秒に縮める
+        # 長い無音は「中間から」だけ削って2.0秒に縮める
         ## 設計意図: VAD で検出されきれてない余韻があるかもしれないので、
         ## 境界をバッサリ切って人工無音を挟むのは NG。中間から削れば左右の余韻が必ず温存される
-        # 例: 10秒無音 → 中間から 7.5秒削る → 左 3.75秒 + 右 3.75秒 = 7.5秒残る…ではなく、
-        # 残したい合計は TRIMMED_SILENCE_SECONDS (2.5秒) なので、左右にそれぞれ 1.25秒ずつ残す
+        # 例: 10秒無音 → 中間から 8秒削る → 左 1.0秒 + 右 1.0秒 =2.0秒残る
+        # 残したい合計は TRIMMED_SILENCE_SECONDS (2.0秒) なので、左右にそれぞれ 1.0秒ずつ残す
         keep_each_side_sec = TRIMMED_SILENCE_SECONDS / 2.0
         keep_ranges.append((gap_start_sec, gap_start_sec + keep_each_side_sec))
         keep_ranges.append((gap_end_sec - keep_each_side_sec, gap_end_sec))
@@ -477,8 +477,8 @@ async def PreprocessAPI(
 ) -> Response:
     """
     FireRedVAD と pyln で音声を前処理し、FLAC として返します。<br>
-    3秒以上の無音は中間からのみ削って 2.5秒に短縮し、以後のアノテーション対象音声として扱います。<br>
-    VAD で拾えない余韻を温存するため、無音区間の左右1.25秒ずつは必ず残します。
+    2.5秒以上の無音は中間からのみ削って2.0秒に短縮し、以後のアノテーション対象音声として扱います。<br>
+    VAD で拾えない余韻を温存するため、無音区間の左右1.0秒ずつは必ず残します。
 
     Args:
         audio (UploadFile): 音声ファイル

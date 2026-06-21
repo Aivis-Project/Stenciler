@@ -135,7 +135,7 @@ export default function PreprocessDialog() {
                     </button>
                     <p className="text-sm leading-7 text-app-light">
                         FireRedVAD で発話区間を検出し、pyln で LUFS ノーマライズした FLAC を出力します。<br/>
-                        3秒以上の無音は中間からのみ削って 2.5秒に短縮します (左右の余韻は必ず残します)。
+                        2.5秒以上の無音は中間からのみ削って2.0秒に短縮します (左右の余韻は必ず残します)。
                     </p>
                 </ModalBody>
                 <ModalFooter>
