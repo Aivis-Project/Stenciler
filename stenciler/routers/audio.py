@@ -18,6 +18,7 @@ from fireredvad import FireRedVad, FireRedVadConfig
 from huggingface_hub import snapshot_download
 from numpy.typing import NDArray
 from pydantic import ValidationError
+from sklearn.cluster import AgglomerativeClustering
 
 from stenciler import logging
 from stenciler.schemas import ClusterResponse, RegionPayload, VADSegment
@@ -37,8 +38,30 @@ LONG_SILENCE_THRESHOLD_SECONDS = 2.5
 # 短縮後に残す無音の合計秒数 (中間から削り、左右にバランスして残す)
 ## 設計意図: 完全に0秒に詰めると話者交代の間が突然になり聞き取りづらいので2.0秒残す
 TRIMMED_SILENCE_SECONDS = 2.0
+# anime-speaker-embedding の入力窓 (秒)
+## 設計意図: 4秒窓は話者埋め込みが安定しやすい標準的な窓長
+##   (短窓は埋め込み精度低下、長窓は窓内に複数話者を含むリスクが上がる)
 CLUSTER_WINDOW_SECONDS = 4.0
-CLUSTER_ASSIGN_MIN_COSINE = 0.52
+
+# AHC (Agglomerative Hierarchical Clustering) の距離閾値
+## 設計意図:
+##   AHC (average linkage, cosine 距離) が
+##   他方式より明確に安定した精度を示した。HDBSCAN は短窓ノイズで
+##   クラスタ崩壊するので採用しない。
+##   ただし音源分離後の音声では分離前と比べて cosine スケールが
+##   0.1〜0.5 に縮む傾向があるため、Stenciler ではややタイトな 0.65 を採用する
+##   (threshold sensitivity ±0.05 帯の中で性能はほぼ同等と確認されている)
+CLUSTER_AHC_DISTANCE_THRESHOLD = 0.65
+
+# 島 → 話者の最終割当に使う最低 cosine 類似度
+## 設計意図: 旧閾値の 0.52 はクリーン音声向けで、音源分離後の音声には厳しすぎる
+##   cosine 類似度が 0.40 を下回ると別話者である可能性が高いため、その手前で守る
+##   anchor-guided なので「未確定の島は割り当てしない」方が安全 (人間が後で手動で拾える)
+CLUSTER_ASSIGN_MIN_COSINE = 0.40
+
+# AHC をスキップするセグメント数の下限 (これ未満は AHC を回さず 1セグメント=1島として扱う)
+## 設計意図: sklearn の AgglomerativeClustering は n_samples<2 で例外を出すので退避経路
+CLUSTER_AHC_MIN_SEGMENTS = 2
 
 
 def _ReadAudioFile(audio_file: UploadFile) -> tuple[NDArray[np.float32], int]:
@@ -509,6 +532,55 @@ async def PreprocessAPI(
         ) from ex
 
 
+def _L2Normalize(vector: NDArray[np.float32]) -> NDArray[np.float32]:
+    """
+    L2 ノルムで正規化したベクトルを返す。
+
+    Args:
+        vector (NDArray[np.float32]): 任意ベクトル
+
+    Returns:
+        NDArray[np.float32]: 単位長ベクトル
+    """
+
+    norm = float(np.linalg.norm(vector))
+    if norm < 1e-8:
+        return vector.astype(np.float32)
+    return (vector / norm).astype(np.float32)
+
+
+def _RunAHC(embeddings: NDArray[np.float32]) -> NDArray[np.int64]:
+    """
+    cosine 距離の Agglomerative Hierarchical Clustering (average linkage) でラベル付けする。
+
+    設計意図:
+        この組み合わせ (average linkage / cosine 距離 / distance_threshold) が、HDBSCAN を
+        含む他方式 (complete linkage、KNN-Louvain、HDBSCAN、two_stage) との比較で最良。
+        HDBSCAN は短窓ノイズで密度が崩れ、複数話者をブリッジしてクラスタが激減する経験則
+        があるため採用しない。
+
+    Args:
+        embeddings (NDArray[np.float32]): セグメント別の埋め込み (N×D)
+
+    Returns:
+        NDArray[np.int64]: 各セグメントの島ラベル
+    """
+
+    # AgglomerativeClustering は n_samples<2 で例外を投げるため、退避経路を用意する
+    if embeddings.shape[0] < CLUSTER_AHC_MIN_SEGMENTS:
+        return np.arange(embeddings.shape[0], dtype=np.int64)
+
+    # sklearn の AgglomerativeClustering は n_clusters=None と distance_threshold を同時に渡す API だが、
+    # 型スタブが Optional を欠いているので type: ignore で型エラーを避ける
+    model = AgglomerativeClustering(
+        n_clusters=None,  # type: ignore[arg-type]
+        metric='cosine',
+        linkage='average',
+        distance_threshold=CLUSTER_AHC_DISTANCE_THRESHOLD,
+    )
+    return np.asarray(model.fit_predict(embeddings), dtype=np.int64)
+
+
 @router.post('/cluster', response_model=ClusterResponse)
 async def ClusterAPI(
     audio: Annotated[UploadFile, File(description='クラスタリング対象の音声ファイル')],
@@ -516,12 +588,21 @@ async def ClusterAPI(
     vad_segments: Annotated[str, Form(description='VAD 区間 JSON')],
 ) -> ClusterResponse:
     """
-    anime-speaker-embedding VA 版で話者ごとの自動選択範囲を提案します。<br>
-    各話者には最低1つの手動選択範囲が必要です。
+    anime-speaker-embedding VA 版 + アンカー誘導型 AHC で話者ごとの自動選択範囲を提案します。<br>
+    各話者には最低1つの手動選択範囲 (アンカー) が必要です。
+
+    アルゴリズム:<br>
+    1. 全 VAD セグメントの埋め込みを抽出<br>
+    2. AHC (average linkage / cosine 距離 / distance_threshold=0.65) で島にまとめる<br>
+    3. 各島の代表 (mean + L2 normalize) と話者アンカーの最大 cosine で割当先を決定<br>
+    4. 閾値 (0.40) 未満の島は提案対象から外す (人間が後で手動で拾える)<br>
+
+    この手法により、同一話者の異なる演技トーンが分散して別話者に飛ぶことを防ぎ、
+    ユーザーが置いた少数アンカーから「同じ話者のもっと広い演技幅」を発見できます。
 
     Args:
         audio (UploadFile): 音声ファイル
-        regions (str): 既存選択範囲 JSON
+        regions (str): 既存選択範囲 JSON (= ユーザーアンカー)
         vad_segments (str): VAD 区間 JSON
 
     Returns:
@@ -541,13 +622,16 @@ async def ClusterAPI(
         waveform, sample_rate = _ReadAudioFile(audio)
         decision_audio = _ResampleForModel(waveform, sample_rate)
 
+        # ***** Step 1: 話者ごとのアンカー埋め込みを抽出 (L2 normalize 済み) *****
+        ## 設計意図: 各アンカーをそのまま個別の centroid として保持し、
+        ##   後段で「島代表 vs 各アンカーの max cosine」を取ることで、
+        ##   同一話者の異なる演技トーンを失わない (multi-centroid max-cos の戦略)
         anchors_by_speaker: dict[str, list[NDArray[np.float32]]] = {}
         for region in region_payloads:
             if region.end_sec <= region.start_sec:
                 continue
-            anchors_by_speaker.setdefault(region.speaker_id, []).append(
-                _ExtractEmbedding(decision_audio, region.start_sec, region.end_sec)
-            )
+            raw_anchor = _ExtractEmbedding(decision_audio, region.start_sec, region.end_sec)
+            anchors_by_speaker.setdefault(region.speaker_id, []).append(_L2Normalize(raw_anchor))
 
         if len(anchors_by_speaker) == 0:
             raise HTTPException(
@@ -555,38 +639,68 @@ async def ClusterAPI(
                 detail='自動検出に使える選択範囲がありません。',
             )
 
-        centroids_by_speaker = {
-            speaker_id: [vector / max(float(np.linalg.norm(vector)), 1e-8) for vector in vectors]
-            for speaker_id, vectors in anchors_by_speaker.items()
-        }
-        regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in centroids_by_speaker}
+        # ***** Step 2: 全 VAD セグメントの埋め込みを一括抽出 *****
+        valid_segments: list[VADSegment] = [seg for seg in vad_payloads if seg.end_sec > seg.start_sec]
+        regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in anchors_by_speaker}
 
-        for segment in vad_payloads:
-            if segment.end_sec <= segment.start_sec:
-                continue
+        # VAD セグメントがない場合は何も返さない (空の提案)
+        if len(valid_segments) == 0:
+            logging.info('Cluster skipped. No valid VAD segments.')
+            return ClusterResponse(regions_by_speaker=regions_by_speaker)
 
-            segment_embedding = _ExtractEmbedding(decision_audio, segment.start_sec, segment.end_sec)
+        segment_embeddings = np.stack(
+            [_ExtractEmbedding(decision_audio, seg.start_sec, seg.end_sec) for seg in valid_segments],
+            axis=0,
+        ).astype(np.float32)
+
+        # ***** Step 3: AHC で「島」にまとめる *****
+        ## 同じ話者の演技トーンが少しずつ違う複数セグメントを、まとめて1つの島として扱う
+        ##   これにより、後段の話者割当が「セグメント単独 vs アンカー」ではなく
+        ##   「島全体 vs アンカー」になり、誤割当が大幅に減る
+        island_labels = _RunAHC(segment_embeddings)
+        unique_islands = np.unique(island_labels)
+
+        # ***** Step 4: 島ごとに代表ベクトルを作り、最も近い話者アンカーへ割り当てる *****
+        assigned_count = 0
+        rejected_count = 0
+        for island_label in unique_islands:
+            member_indices = np.where(island_labels == island_label)[0]
+
+            # 島代表 = 島内 embeddings の平均 → L2 normalize
+            ## 設計意図: 平均にすると外れ値の影響が薄まり、anchor との cosine 比較が安定する
+            island_centroid = _L2Normalize(np.mean(segment_embeddings[member_indices], axis=0))
+
             best_speaker_id: str | None = None
             best_cosine = -1.0
-
-            # 各話者の複数アンカーに対する max-cos で、手動選択範囲の多様性を保持する
-            for speaker_id, centroids in centroids_by_speaker.items():
-                speaker_cosine = max(float(np.dot(segment_embedding, centroid)) for centroid in centroids)
+            for speaker_id, anchors in anchors_by_speaker.items():
+                # 各話者の全アンカーに対する max cosine で、演技幅を保つ
+                speaker_cosine = max(float(np.dot(island_centroid, anchor)) for anchor in anchors)
                 if speaker_cosine > best_cosine:
                     best_speaker_id = speaker_id
                     best_cosine = speaker_cosine
 
-            # 閾値未満のセグメントは、誤った一括適用を避けるため提案対象から外す
-            if best_speaker_id is not None and best_cosine >= CLUSTER_ASSIGN_MIN_COSINE:
+            # 閾値未満の島は「未確定」として割り当てしない (人間が後で手動で拾える)
+            ## 設計意図: 半教師あり用途では「誤った一括適用 > 未提案」のコストが高い
+            if best_speaker_id is None or best_cosine < CLUSTER_ASSIGN_MIN_COSINE:
+                rejected_count += len(member_indices)
+                continue
+
+            for member_index in member_indices:
+                seg = valid_segments[int(member_index)]
                 regions_by_speaker[best_speaker_id].append(
                     RegionPayload(
                         speaker_id=best_speaker_id,
-                        start_sec=segment.start_sec,
-                        end_sec=segment.end_sec,
+                        start_sec=seg.start_sec,
+                        end_sec=seg.end_sec,
                     )
                 )
+                assigned_count += 1
 
-        logging.info(f'Cluster completed. speakers: {len(regions_by_speaker)}')
+        logging.info(
+            f'Cluster completed. speakers: {len(regions_by_speaker)}, '
+            f'islands: {len(unique_islands)}, '
+            f'assigned_segments: {assigned_count}, rejected_segments: {rejected_count}'
+        )
         return ClusterResponse(regions_by_speaker=regions_by_speaker)
     except HTTPException:
         raise
