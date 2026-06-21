@@ -10,7 +10,7 @@ import {
     playheadSec,
     regions,
 } from '~/stores/editor';
-import { syncScrollToPlayhead } from '~/utils/playback';
+import { syncScrollToPlayheadDuringPlayback } from '~/utils/playback';
 import { endPushToTalk } from '~/utils/regions';
 
 
@@ -21,7 +21,7 @@ import { endPushToTalk } from '~/utils/regions';
  *  - playhead 自体は `<PlayheadOverlay>` が rAF で生 DOM を直接動かしているので、
  *    こちらは store の値だけ追従させるためのループ。
  *  - PTT 中のリージョン終端も同じループで都度伸ばす。
- *  - playhead が viewport の右側 (80%) に達したら scrollLeft を進めて自動ページめくり。
+ *  - シーク線が右端ののりしろ内に入ったら 1 ページ分だけ即スクロール (連続追従はしない)
  */
 export function usePlaybackTick(): void {
     useEffect(() => {
@@ -34,7 +34,7 @@ export function usePlaybackTick(): void {
                     const nextSec = Math.min(durationSec.value, playbackOffsetSec.value + elapsedSec);
                     playheadSec.value = nextSec;
 
-                    syncScrollToPlayhead();
+                    syncScrollToPlayheadDuringPlayback();
 
                     // ***** PTT 中のリージョン終端を再生位置に追従して伸ばす *****
                     const active = activeKeyRegions.value;

@@ -172,40 +172,104 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
 }
 
 
+/** 端からののりしろ (表示幅に対する比率)。この内側にシーク線が入ったらページめくり */
+const SCROLL_EDGE_MARGIN_RATIO = 0.1;
+
+/** 1 回のページめくりで進める表示幅の比率 */
+const SCROLL_PAGE_ADVANCE_RATIO = 0.9;
+
+/** 手動シーク時に連続ページめくりする最大回数 (異常なループ防止) */
+const SCROLL_MAX_FLIPS_PER_SEEK = 64;
+
+
+type FlipScrollMetrics = {
+    playheadPx: number;
+    visibleWidthPx: number;
+    maxScrollLeft: number;
+    edgeMarginPx: number;
+    pageAdvancePx: number;
+};
+
+
 /**
- * playhead の位置に合わせてタイムラインの水平スクロールを追従させる。
- * 再生中は右端付近 (95%) を超えたときだけ 1 ページ分進める
+ * ページめくり用の寸法を揃える
  */
-export function syncScrollToPlayhead(): void {
+function getFlipScrollMetrics(): FlipScrollMetrics | null {
     const visibleWidthPx = Math.max(0, viewportWidth.value - TRACK_HEADER_WIDTH);
     if (visibleWidthPx <= 0) {
+        return null;
+    }
+    return {
+        playheadPx: playheadSec.value * pixelsPerSecond.value,
+        visibleWidthPx,
+        maxScrollLeft: Math.max(0, TRACK_HEADER_WIDTH + timelineWidth.value - viewportWidth.value),
+        edgeMarginPx: visibleWidthPx * SCROLL_EDGE_MARGIN_RATIO,
+        pageAdvancePx: visibleWidthPx * SCROLL_PAGE_ADVANCE_RATIO,
+    };
+}
+
+
+/**
+ * シーク線が左右端ののりしろ内に入ったら、固定幅分だけ即座にスクロールする。
+ * playhead の画面上位置へ追従させるようなスクロールは一切しない
+ *
+ * @param maxFlips 1 回の呼び出しで許可するページめくり回数 (再生中は 1、手動シークは複数可)
+ */
+function flipScrollTowardPlayhead(maxFlips: number): void {
+    const metrics = getFlipScrollMetrics();
+    if (metrics === null) {
         return;
     }
-    const pps = pixelsPerSecond.value;
-    const playheadPx = playheadSec.value * pps;
-    const visibleStartPx = scrollLeft.value;
-    const visibleEndPx = visibleStartPx + visibleWidthPx;
-    const maxScrollLeft = Math.max(0, TRACK_HEADER_WIDTH + timelineWidth.value - viewportWidth.value);
-    const leadingMarginPx = visibleWidthPx * 0.1;
-    const pageAdvancePx = visibleWidthPx * 0.7;
-    // 再生中のページめくり判定: 右端 5% 以内に入ったときだけ (クリックシークとは別の閾値)
-    const playbackFlipMarginPx = visibleWidthPx * 0.05;
+    const { playheadPx, visibleWidthPx, maxScrollLeft, edgeMarginPx, pageAdvancePx } = metrics;
+    let newScrollLeft = scrollLeft.value;
+    let flipCount = 0;
 
-    if (isPlaying.value === true) {
-        if (playheadPx > visibleEndPx - playbackFlipMarginPx) {
-            scrollLeft.value = Math.min(maxScrollLeft, scrollLeft.value + pageAdvancePx);
+    while (flipCount < maxFlips) {
+        const visibleStartPx = newScrollLeft;
+        const visibleEndPx = visibleStartPx + visibleWidthPx;
+        const rightTriggerPx = visibleEndPx - edgeMarginPx;
+        const leftTriggerPx = visibleStartPx + edgeMarginPx;
+
+        // 右端ののりしろ内: 1 ページ分だけ進める
+        if (playheadPx > rightTriggerPx && newScrollLeft < maxScrollLeft) {
+            const nextScrollLeft = Math.min(maxScrollLeft, newScrollLeft + pageAdvancePx);
+            if (nextScrollLeft === newScrollLeft) {
+                break;
+            }
+            newScrollLeft = nextScrollLeft;
+            flipCount += 1;
+            continue;
         }
-        return;
+        // 左端ののりしろ内: 1 ページ分だけ戻す
+        if (playheadPx < leftTriggerPx && newScrollLeft > 0) {
+            const nextScrollLeft = Math.max(0, newScrollLeft - pageAdvancePx);
+            if (nextScrollLeft === newScrollLeft) {
+                break;
+            }
+            newScrollLeft = nextScrollLeft;
+            flipCount += 1;
+            continue;
+        }
+        break;
     }
 
-    // 停止中・一時停止中: 画面外に完全に出たときだけスクロールする (見えている範囲内のクリックでは動かさない)
-    if (playheadPx > visibleEndPx) {
-        scrollLeft.value = Math.min(maxScrollLeft, Math.max(0, playheadPx - leadingMarginPx));
-        return;
-    }
-    if (playheadPx < visibleStartPx) {
-        scrollLeft.value = Math.max(0, playheadPx - leadingMarginPx);
-    }
+    scrollLeft.value = newScrollLeft;
+}
+
+
+/**
+ * 再生中のページめくり。1 フレームにつき最大 1 ページだけ即ジャンプする
+ */
+export function syncScrollToPlayheadDuringPlayback(): void {
+    flipScrollTowardPlayhead(1);
+}
+
+
+/**
+ * 手動シーク後のページめくり。遠方へジャンプしたときは連続ページめくりを一括で適用する
+ */
+export function syncScrollToPlayheadAfterSeek(): void {
+    flipScrollTowardPlayhead(SCROLL_MAX_FLIPS_PER_SEEK);
 }
 
 
@@ -225,7 +289,7 @@ export function seek(second: number): void {
     if (isPlaying.value === true) {
         void startPlayback(nextSecond);
     }
-    syncScrollToPlayhead();
+    syncScrollToPlayheadAfterSeek();
 }
 
 
