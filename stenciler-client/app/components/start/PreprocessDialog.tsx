@@ -151,7 +151,7 @@ export default function PreprocessDialog() {
                         isDisabled={isPreprocessing.value || preprocessFile.value === null}
                         startContent={isPreprocessing.value === true ? undefined : <Icon icon="solar:download-bold" width={18} />}
                         onPress={() => void runPreprocess(showSnackbar)}
-                    >FLAC を作成</Button>
+                    >前処理を開始</Button>
                 </ModalFooter>
             </ModalContent>
         </Modal>
