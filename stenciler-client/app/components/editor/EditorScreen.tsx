@@ -1,7 +1,7 @@
 import { Icon } from '@iconify-icon/react';
 import { useEffect, useRef } from 'react';
 
-import { MAX_PIXELS_PER_SECOND, MIN_PIXELS_PER_SECOND, TRACK_HEADER_WIDTH } from '~/constants';
+import { TRACK_HEADER_WIDTH } from '~/constants';
 import { useDraggingCursor } from '~/hooks/useDraggingCursor';
 import { useEditorShortcuts } from '~/hooks/useEditorShortcuts';
 import { usePlaybackTick } from '~/hooks/usePlaybackTick';
@@ -15,6 +15,7 @@ import {
     trackHeight,
     viewportWidth,
 } from '~/stores/editor';
+import { setTimelineZoom } from '~/utils/timelineZoom';
 
 import EditorHeader from './EditorHeader';
 import FloatingZoom from './FloatingZoom';
@@ -61,10 +62,7 @@ export default function EditorScreen() {
             if (event.ctrlKey === true || event.metaKey === true) {
                 event.preventDefault();
                 const delta = event.deltaY < 0 ? 12 : -12;
-                pixelsPerSecond.value = Math.min(
-                    MAX_PIXELS_PER_SECOND,
-                    Math.max(MIN_PIXELS_PER_SECOND, pixelsPerSecond.value + delta),
-                );
+                setTimelineZoom(pixelsPerSecond.value + delta);
             }
         };
         node.addEventListener('wheel', onWheel, { passive: false });

@@ -7,6 +7,7 @@ import {
     MIN_TRACK_HEIGHT,
 } from '~/constants';
 import { pixelsPerSecond, trackHeight } from '~/stores/editor';
+import { setTimelineZoom } from '~/utils/timelineZoom';
 
 
 /**
@@ -57,7 +58,7 @@ export default function FloatingZoom() {
                         onChange={(value) => {
                             // HeroUI の Slider は範囲選択時だけ配列を返すため、単一値 UI では数値だけを反映する
                             if (typeof value === 'number') {
-                                pixelsPerSecond.value = value;
+                                setTimelineZoom(value);
                             }
                         }}
                     />

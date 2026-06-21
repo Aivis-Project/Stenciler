@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 
-import { MAX_PIXELS_PER_SECOND, MIN_PIXELS_PER_SECOND } from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     activeKeyRegions,
@@ -17,6 +16,7 @@ import { redo, undo } from '~/utils/history';
 import { pausePlayback, seek, seekToProjectEnd, seekToProjectStart, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
 import { beginPushToTalk, deleteSelectedRegion, endPushToTalk } from '~/utils/regions';
+import { setTimelineZoom } from '~/utils/timelineZoom';
 
 
 /**
@@ -64,8 +64,7 @@ export function useEditorShortcuts(): void {
         };
 
         const zoomBy = (delta: number): void => {
-            const next = Math.min(MAX_PIXELS_PER_SECOND, Math.max(MIN_PIXELS_PER_SECOND, pixelsPerSecond.value + delta));
-            pixelsPerSecond.value = next;
+            setTimelineZoom(pixelsPerSecond.value + delta);
         };
 
         const seekRelative = (deltaSec: number): void => {
