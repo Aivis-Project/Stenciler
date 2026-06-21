@@ -2,6 +2,7 @@ import { computed, signal } from '@preact/signals-react';
 
 import {
     DEFAULT_PIXELS_PER_SECOND,
+    DEFAULT_PLAYBACK_RATE,
     DEFAULT_SPEAKERS,
     DEFAULT_TRACK_HEIGHT,
     TRACK_HEADER_WIDTH,
@@ -104,6 +105,9 @@ export const playbackStartSec = signal(0);
 
 /** スナップ機能を有効にしているか */
 export const isSnapEnabled = signal(true);
+
+/** 音声再生速度 (1.0 = 等倍速。Web Audio の playbackRate にそのまま渡す) */
+export const playbackRate = signal(DEFAULT_PLAYBACK_RATE);
 
 // ***** 音声ファイル・プロジェクトファイル *****
 

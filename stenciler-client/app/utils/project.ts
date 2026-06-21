@@ -91,8 +91,10 @@ export function createProjectSnapshotFromFile(project: ProjectFile): HistorySnap
 /**
  * プロジェクト JSON を「名前を付けて保存」する。
  * File System Access API が無い環境はブラウザのダウンロードで代替する
+ *
+ * @returns 保存が完了した場合 true。ピッカーキャンセルや失敗時は false
  */
-export async function saveProjectAs(showSnackbar: SnackbarShow): Promise<void> {
+export async function saveProjectAs(showSnackbar: SnackbarShow): Promise<boolean> {
     if (Utils.canUseSaveFilePicker() === false) {
         downloadBlob(
             new Blob([JSON.stringify(buildProjectFile(), null, 2)], { type: 'application/json' }),
@@ -100,11 +102,11 @@ export async function saveProjectAs(showSnackbar: SnackbarShow): Promise<void> {
         );
         isProjectDirty.value = false;
         showSnackbar('success', 'プロジェクト JSON をダウンロードしました。');
-        return;
+        return true;
     }
     const saveFilePicker = window.showSaveFilePicker;
     if (saveFilePicker === undefined) {
-        return;
+        return false;
     }
     try {
         const handle = await saveFilePicker({
@@ -113,28 +115,30 @@ export async function saveProjectAs(showSnackbar: SnackbarShow): Promise<void> {
         });
         projectFileHandle.value = handle;
         projectFileName.value = (await handle.getFile()).name;
-        await saveProject(showSnackbar);
+        return await saveProject(showSnackbar);
     } catch (error) {
         if (isPickerAbortError(error) === true) {
-            return;
+            return false;
         }
         console.error('Failed to select project save destination:', error);
         showSnackbar('error', '保存先の選択に失敗しました。もう一度保存を実行してください。');
+        return false;
     }
 }
 
 
 /**
  * 既存ハンドルがあれば上書き保存。なければ `saveProjectAs` に流す
+ *
+ * @returns 保存が完了した場合 true。ピッカーキャンセルや失敗時は false
  */
-export async function saveProject(showSnackbar: SnackbarShow): Promise<void> {
+export async function saveProject(showSnackbar: SnackbarShow): Promise<boolean> {
     isSaving.value = true;
     try {
         const json = JSON.stringify(buildProjectFile(), null, 2);
         const handle = projectFileHandle.value;
         if (handle === null) {
-            await saveProjectAs(showSnackbar);
-            return;
+            return await saveProjectAs(showSnackbar);
         }
         try {
             const writable = await handle.createWritable();
@@ -142,10 +146,12 @@ export async function saveProject(showSnackbar: SnackbarShow): Promise<void> {
             await writable.close();
             isProjectDirty.value = false;
             showSnackbar('success', 'プロジェクトを保存しました。Ctrl+S でいつでも上書き保存できます。');
+            return true;
         } catch (error) {
             // ローカル保存は Axios interceptor の対象外なので、ファイルロックや容量不足はここでユーザーへ返す
             console.error('Failed to write project file:', error);
             showSnackbar('error', 'プロジェクトの保存に失敗しました。ファイルが使用中でないか確認してください。');
+            return false;
         }
     } finally {
         isSaving.value = false;

@@ -5,6 +5,7 @@ import { MAX_PIXELS_PER_SECOND, MIN_PIXELS_PER_SECOND, TRACK_HEADER_WIDTH } from
 import { useDraggingCursor } from '~/hooks/useDraggingCursor';
 import { useEditorShortcuts } from '~/hooks/useEditorShortcuts';
 import { usePlaybackTick } from '~/hooks/usePlaybackTick';
+import { useUnsavedChangesGuard } from '~/hooks/useUnsavedChangesGuard';
 import {
     isLoadingProject,
     orderedSpeakers,
@@ -39,6 +40,7 @@ export default function EditorScreen() {
     useEditorShortcuts();
     usePlaybackTick();
     useDraggingCursor();
+    useUnsavedChangesGuard();
 
     useEffect(() => {
         const updateViewport = () => {

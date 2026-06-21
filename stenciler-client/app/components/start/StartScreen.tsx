@@ -138,7 +138,7 @@ export default function StartScreen() {
                             <Icon icon="solar:magic-stick-3-bold" width={30} className="text-app-primary" />
                             <h2 className="mt-3 font-bold">前処理済み音声を用意</h2>
                             <p className="mt-3 max-w-md text-sm leading-6 text-app-light">
-                                音声がまだ前処理済みでない場合は、必ず先に前処理してから、その出力 FLAC をエディタで使用してください。
+                                音声がまだ前処理済みでない場合は、必ず先に前処理を通してから、出力された FLAC ファイルを選択してください。
                             </p>
                             <Button
                                 className="mt-5 w-full justify-center"
@@ -146,7 +146,7 @@ export default function StartScreen() {
                                 startContent={<Icon icon="solar:download-bold" width={18} />}
                                 onPress={() => { isPreprocessDialogOpen.value = true; }}
                             >
-                                前処理して FLAC を作成
+                                音声ファイルの前処理を行う
                             </Button>
                         </div>
                     </div>
@@ -171,7 +171,7 @@ export default function StartScreen() {
                                 <div className="flex items-center gap-3">
                                     <Icon icon="solar:music-note-3-bold" width={22} className="text-app-primary" />
                                     <div className="min-w-0 flex-1">
-                                        <div className="text-sm font-bold">前処理済み音声</div>
+                                        <div className="text-sm font-bold">前処理済み音声ファイル</div>
                                         <div className={[
                                             'truncate text-xs',
                                             startAudioFile.value === null ? 'text-app-placeholder' : 'text-app-primary',

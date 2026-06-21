@@ -1,7 +1,21 @@
+.speaker-definition-dialog__modal-body {
+    overflow: hidden;
+}
+
 .speaker-definition-dialog__body {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-height: 0;
+}
+
+.speaker-definition-dialog__scroll-area {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    max-height: min(52vh, 560px);
+    overflow-y: auto;
 }
 
 .speaker-definition-dialog__section-header {

@@ -3,7 +3,7 @@ import type { Speaker } from '~/types';
 
 /**
  * 起動直後に並んでいる既定の話者セット。
- * UI 上で何も読み込まれていないときの「最低 3人」を最初から並べておく
+ * UI 上で何も読み込まれていないときの「最低3人」を最初から並べておく
  */
 export const DEFAULT_SPEAKERS: Speaker[] = [
     { id: 'speaker1', name: '話者A', color: '#41A2EC', order: 0, isSolo: false },
@@ -43,6 +43,15 @@ export const MAX_PIXELS_PER_SECOND = 400;
 
 /** 起動時のズーム値 */
 export const DEFAULT_PIXELS_PER_SECOND = 48;
+
+/** 再生速度スライダーの下限 (0.5 倍速) */
+export const MIN_PLAYBACK_RATE = 0.5;
+
+/** 再生速度スライダーの上限 (2 倍速) */
+export const MAX_PLAYBACK_RATE = 2;
+
+/** 起動時の再生速度 */
+export const DEFAULT_PLAYBACK_RATE = 1;
 
 /** リージョンを「リサイズ可能」と判定する端からの距離 (px) */
 export const REGION_EDGE_GRAB_PX = 8;

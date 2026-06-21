@@ -1,4 +1,4 @@
-import { TRACK_HEADER_WIDTH } from '~/constants';
+import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, TRACK_HEADER_WIDTH } from '~/constants';
 import {
     activeMaskRegions,
     audioBufferSignal,
@@ -11,6 +11,7 @@ import {
     isSnapEnabled,
     pixelsPerSecond,
     playbackOffsetSec,
+    playbackRate,
     playbackStartedAt,
     playbackStartSec,
     playheadSec,
@@ -150,6 +151,7 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
     const source = context.createBufferSource();
     const gain = context.createGain();
     source.buffer = buffer;
+    source.playbackRate.value = playbackRate.value;
     source.connect(gain);
     gain.connect(context.destination);
     applySoloAutomation(gain, safeOffsetSec, context.currentTime);
@@ -336,6 +338,31 @@ export function togglePlayStop(): void {
 export function pausePlayback(): void {
     stopPlayback(true);
     playbackStartSec.value = playheadSec.value;
+}
+
+
+/**
+ * 再生速度を変更する。
+ * 再生中に速度を変えても playhead が飛ばないよう、現在位置で基準点を取り直してから playbackRate を更新する
+ */
+export function setPlaybackRate(rate: number): void {
+    const nextRate = Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate));
+    const source = audioSourceSignal.value;
+    const context = audioContextSignal.value;
+
+    // 再生中は elapsed 計算に旧速度を使い、現在位置を確定してから新速度へ切り替える
+    if (isPlaying.value === true && context !== null) {
+        const elapsedSec = (context.currentTime - playbackStartedAt.value) * playbackRate.value;
+        const currentSec = Math.min(durationSec.value, playbackOffsetSec.value + elapsedSec);
+        playbackOffsetSec.value = currentSec;
+        playbackStartedAt.value = context.currentTime;
+        playheadSec.value = currentSec;
+    }
+
+    playbackRate.value = nextRate;
+    if (source !== null) {
+        source.playbackRate.value = nextRate;
+    }
 }
 
 

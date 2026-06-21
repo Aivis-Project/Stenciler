@@ -1,6 +1,10 @@
-import { Button, Switch, Tooltip } from '@heroui/react';
+import { Button, Slider, Switch, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 
+import {
+    MAX_PLAYBACK_RATE,
+    MIN_PLAYBACK_RATE,
+} from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     durationSec,
@@ -17,11 +21,12 @@ import {
     historyRedoStack,
     historyUndoStack,
     orderedSpeakers,
+    playbackRate,
     playheadSec,
 } from '~/stores/editor';
 import { formatTime } from '~/utils/format';
 import { redo, undo } from '~/utils/history';
-import { pausePlayback, seekToProjectEnd, seekToProjectStart, togglePlayStop } from '~/utils/playback';
+import { pausePlayback, seekToProjectEnd, seekToProjectStart, setPlaybackRate, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
 
 
@@ -124,6 +129,27 @@ export default function EditorHeader() {
                     </div>
                     <div className="text-xs text-app-placeholder">/ {formatTime(durationSec.value)}</div>
                 </div>
+                <Tooltip content="再生速度" placement="bottom">
+                    <div className="flex w-36 flex-col gap-1 rounded-lg bg-app-light px-3 py-2">
+                        <div className="flex items-center justify-between text-xs text-app-placeholder">
+                            <span>速度</span>
+                            <span className="font-mono text-app-light">{playbackRate.value.toFixed(2)}x</span>
+                        </div>
+                        <Slider
+                            aria-label="再生速度"
+                            size="sm"
+                            minValue={MIN_PLAYBACK_RATE}
+                            maxValue={MAX_PLAYBACK_RATE}
+                            step={0.05}
+                            value={playbackRate.value}
+                            onChange={(value) => {
+                                if (typeof value === 'number') {
+                                    setPlaybackRate(value);
+                                }
+                            }}
+                        />
+                    </div>
+                </Tooltip>
                 <div className="flex items-center gap-2 rounded-lg bg-app-light px-3 py-2">
                     <Switch
                         size="sm"

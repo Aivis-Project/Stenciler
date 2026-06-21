@@ -6,6 +6,7 @@ import {
     durationSec,
     isPlaying,
     playbackOffsetSec,
+    playbackRate,
     playbackStartedAt,
     playheadSec,
     regions,
@@ -30,7 +31,7 @@ export function usePlaybackTick(): void {
             try {
                 const context = audioContextSignal.value;
                 if (isPlaying.value === true && context !== null) {
-                    const elapsedSec = context.currentTime - playbackStartedAt.value;
+                    const elapsedSec = (context.currentTime - playbackStartedAt.value) * playbackRate.value;
                     const nextSec = Math.min(durationSec.value, playbackOffsetSec.value + elapsedSec);
                     playheadSec.value = nextSec;
 

@@ -244,43 +244,45 @@ export default function SpeakerDefinitionDialog({
     };
 
     return (
-        <Modal size="2xl" isOpen={isOpen} onOpenChange={onOpenChange}>
+        <Modal size="2xl" isOpen={isOpen} onOpenChange={onOpenChange} scrollBehavior="inside">
             <ModalContent>
                 <ModalHeader className="flex flex-col gap-1">
                     <span>話者設定</span>
                     <p className="text-sm font-normal text-app-placeholder">タイムラインに並ぶ話者オブジェクトの名前・色・順序を編集します</p>
                 </ModalHeader>
-                <ModalBody>
+                <ModalBody className={styles['speaker-definition-dialog__modal-body']}>
                     <div className={styles['speaker-definition-dialog__body']}>
                         <div className={styles['speaker-definition-dialog__section-header']}>
                             <span className={styles['speaker-definition-dialog__section-title']}>話者一覧</span>
                             <span className={styles['speaker-definition-dialog__section-caption']}>{speakers.length} 件</span>
                         </div>
 
-                        {speakers.length === 0 ? (
-                            <div className={styles['speaker-definition-dialog__empty']}>
-                                話者がまだありません。下のボタンから最初の話者を追加してください。
-                            </div>
-                        ) : (
-                            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                                <SortableContext items={speakers.map((speaker) => speaker.id)} strategy={verticalListSortingStrategy}>
-                                    <div className={styles['speaker-definition-dialog__list']}>
-                                        {speakers.map((speaker, index) => (
-                                            <SortableSpeakerCard
-                                                key={speaker.id}
-                                                speaker={speaker}
-                                                index={index}
-                                                colorPresets={colorPresets}
-                                                onNameChange={updateSpeakerName}
-                                                onColorChange={updateSpeakerColor}
-                                                onRemove={removeSpeaker}
-                                                canRemove={speakers.length > 1}
-                                            />
-                                        ))}
-                                    </div>
-                                </SortableContext>
-                            </DndContext>
-                        )}
+                        <div className={styles['speaker-definition-dialog__scroll-area']}>
+                            {speakers.length === 0 ? (
+                                <div className={styles['speaker-definition-dialog__empty']}>
+                                    話者がまだありません。下のボタンから最初の話者を追加してください。
+                                </div>
+                            ) : (
+                                <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                                    <SortableContext items={speakers.map((speaker) => speaker.id)} strategy={verticalListSortingStrategy}>
+                                        <div className={styles['speaker-definition-dialog__list']}>
+                                            {speakers.map((speaker, index) => (
+                                                <SortableSpeakerCard
+                                                    key={speaker.id}
+                                                    speaker={speaker}
+                                                    index={index}
+                                                    colorPresets={colorPresets}
+                                                    onNameChange={updateSpeakerName}
+                                                    onColorChange={updateSpeakerColor}
+                                                    onRemove={removeSpeaker}
+                                                    canRemove={speakers.length > 1}
+                                                />
+                                            ))}
+                                        </div>
+                                    </SortableContext>
+                                </DndContext>
+                            )}
+                        </div>
 
                         <button type="button" className={styles['speaker-definition-dialog__add-card']} onClick={addSpeaker}>
                             <Icon icon="solar:add-circle-bold" width={20} className={styles['speaker-definition-dialog__add-card-icon']} />

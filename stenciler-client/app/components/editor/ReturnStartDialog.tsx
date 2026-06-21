@@ -41,8 +41,9 @@ export default function ReturnStartDialog() {
                         startContent={isSaving.value === true ? undefined : <Icon icon="solar:diskette-bold" width={18} />}
                         isLoading={isSaving.value}
                         onPress={() => {
-                            void saveProject(showSnackbar).then(() => {
-                                if (isProjectDirty.value === false) {
+                            void saveProject(showSnackbar).then((isSaved) => {
+                                // SaveFilePicker キャンセルや書き込み失敗時は確認ダイアログを開いたままにする
+                                if (isSaved === true) {
                                     returnToStartScreen();
                                 }
                             });

@@ -49,7 +49,7 @@ export default function FloatingZoom() {
                     <Slider
                         aria-label="横方向ズーム"
                         size="sm"
-                        className="w-56"
+                        className="w-40"
                         minValue={MIN_PIXELS_PER_SECOND}
                         maxValue={MAX_PIXELS_PER_SECOND}
                         step={4}

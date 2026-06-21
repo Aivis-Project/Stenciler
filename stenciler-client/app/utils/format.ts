@@ -1,5 +1,5 @@
 /**
- * 秒数を `M:SS.mmm` 形式に整形する。
+ * 秒数を `MM:SS.mmm` 形式に整形する。
  * タイムラインの再生位置表示で使う共通フォーマット
  */
 export function formatTime(seconds: number): string {
@@ -8,7 +8,7 @@ export function formatTime(seconds: number): string {
     const restMilliseconds = totalMilliseconds - minutes * 60000;
     const secs = Math.floor(restMilliseconds / 1000);
     const millis = restMilliseconds - secs * 1000;
-    return `${minutes}:${String(secs).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
+    return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
 }
 
 

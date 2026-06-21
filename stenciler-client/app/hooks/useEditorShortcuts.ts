@@ -111,13 +111,17 @@ export function useEditorShortcuts(): void {
             }
 
             // ***** 再生・停止系 *****
+            // HeroUI / React Aria の Button は Space の keydown で onPress を発火するため、
+            // preventDefault だけでは足りず stopPropagation で子要素へイベントが届くのを止める
             if (event.code === 'Space' && isMeta === true) {
                 event.preventDefault();
+                event.stopPropagation();
                 pausePlayback();
                 return;
             }
             if (event.code === 'Space') {
                 event.preventDefault();
+                event.stopPropagation();
                 togglePlayStop();
                 return;
             }
@@ -181,6 +185,14 @@ export function useEditorShortcuts(): void {
         };
 
         const onKeyUp = (event: KeyboardEvent) => {
+            // 一部 UI ライブラリは keyup 側でも Space をボタン操作に使うため、keydown と同様に遮断する
+            if (event.code === 'Space' && isAnyModalOpen() === false && isEditorReady.value === true) {
+                if (isTextEntryTarget(event.target) === false) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+            }
+
             const digitKey = getDigitKey(event);
             // モーダル中でも、開く直前から押されていた push-to-talk だけは取り残さない
             if (isAnyModalOpen() === true) {

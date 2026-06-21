@@ -1,4 +1,4 @@
-import { DEFAULT_SPEAKERS } from '~/constants';
+import { DEFAULT_PLAYBACK_RATE, DEFAULT_SPEAKERS } from '~/constants';
 import {
     activeKeyRegions,
     audioBufferSignal,
@@ -9,6 +9,7 @@ import {
     isProjectDirty,
     isReturnStartDialogOpen,
     playbackOffsetSec,
+    playbackRate,
     playbackStartSec,
     playheadSec,
     projectFileHandle,
@@ -219,6 +220,7 @@ export function returnToStartScreen(): void {
     playheadSec.value = 0;
     playbackOffsetSec.value = 0;
     playbackStartSec.value = 0;
+    playbackRate.value = DEFAULT_PLAYBACK_RATE;
     scrollLeft.value = 0;
     selectedRegionId.value = null;
     projectFileHandle.value = null;
