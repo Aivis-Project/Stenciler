@@ -2,6 +2,7 @@ import { signal } from '@preact/signals-react';
 import { nanoid } from 'nanoid';
 import { createContext, useContext } from 'react';
 
+import { DEFAULT_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import Utils from '~/utils';
 
 
@@ -24,7 +25,7 @@ type SnackbarContextType = {
 const snackbars = signal<Snackbar[]>([]);
 const SnackbarContext = createContext<SnackbarContextType | null>(null);
 
-async function showSnackbar(level: SnackbarLevel, text: string, timeout: number = 5.0): Promise<void> {
+async function showSnackbar(level: SnackbarLevel, text: string, timeout: number = DEFAULT_SNACKBAR_TIMEOUT_SEC): Promise<void> {
     // Snackbar をスタックに追加
     const snackbar: Snackbar = {
         id: nanoid(),
@@ -65,9 +66,11 @@ async function showSnackbar(level: SnackbarLevel, text: string, timeout: number 
         currentSnackbar.id === snackbar.id ? { ...currentSnackbar, isShowing: true } : currentSnackbar
     ));
 
-    // タイムアウト秒が終わったら非表示にする
+    // タイムアウト秒が終わったら非表示にする (手動で閉じた場合は isShowing が false なので何もしない)
     await Utils.sleep(timeout);
-    await snackbar.hide();
+    if (snackbar.isShowing === true) {
+        await snackbar.hide();
+    }
 }
 
 const snackbarContextValue: SnackbarContextType = {

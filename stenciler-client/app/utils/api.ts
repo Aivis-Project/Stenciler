@@ -1,3 +1,4 @@
+import { PREPROCESS_SUCCESS_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { clusterApi as clusterAPI, preprocessApi as preprocessAPI, vadapi as vadAPI } from '~/openapi';
 import {
     audioBufferSignal,
@@ -178,7 +179,11 @@ export async function runPreprocess(showSnackbar: SnackbarShow): Promise<void> {
             throwOnError: true,
         });
         downloadBlob(response.data, `${fileStem(file.name)}_preprocessed.flac`);
-        showSnackbar('success', '前処理済み FLAC をダウンロードしました。この音声をエディタで開いて作業してください。');
+        showSnackbar(
+            'success',
+            '前処理済み FLAC をダウンロードしました。この音声をエディタで開いて作業してください。',
+            PREPROCESS_SUCCESS_SNACKBAR_TIMEOUT_SEC,
+        );
         // 成功時は選択ファイルをリセットし、ダイアログも閉じる (Snackbar 自体は別系統なので残る)
         preprocessFile.value = null;
         isPreprocessDialogOpen.value = false;

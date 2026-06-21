@@ -61,3 +61,9 @@ export const REGION_MIN_LENGTH_SEC = 0.04;
 
 /** スナップが効く距離の最小値 (秒)。ズーム拡大時に意図しない吸着を防ぐ下限 */
 export const SNAP_MIN_THRESHOLD_SEC = 0.03;
+
+/** 通常 Snackbar の自動非表示までの秒数 */
+export const DEFAULT_SNACKBAR_TIMEOUT_SEC = 5;
+
+/** 前処理完了 Snackbar の自動非表示までの秒数 (ダウンロード後の案内を長めに残す) */
+export const PREPROCESS_SUCCESS_SNACKBAR_TIMEOUT_SEC = 60;
