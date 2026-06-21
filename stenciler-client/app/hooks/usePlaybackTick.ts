@@ -22,7 +22,7 @@ import { endPushToTalk } from '~/utils/regions';
  *  - playhead 自体は `<PlayheadOverlay>` が rAF で生 DOM を直接動かしているので、
  *    こちらは store の値だけ追従させるためのループ。
  *  - PTT 中のリージョン終端も同じループで都度伸ばす。
- *  - シーク線が右端ののりしろ内に入ったら 1 ページ分だけ即スクロール (連続追従はしない)
+ *  - シーク線が可視領域の右端に完全到達したら 1 ページめくり (REAPER 流)
  */
 export function usePlaybackTick(): void {
     useEffect(() => {

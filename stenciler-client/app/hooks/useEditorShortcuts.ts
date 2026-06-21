@@ -68,7 +68,7 @@ export function useEditorShortcuts(): void {
         };
 
         const seekRelative = (deltaSec: number): void => {
-            seek(Math.max(0, playheadSec.value + deltaSec));
+            seek(Math.max(0, playheadSec.value + deltaSec), { shouldFlipPage: true });
         };
 
         const getDigitKey = (event: KeyboardEvent): string | null => {

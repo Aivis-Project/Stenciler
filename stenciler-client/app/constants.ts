@@ -62,6 +62,9 @@ export const REGION_MIN_LENGTH_SEC = 0.04;
 /** スナップが効く距離の最小値 (秒)。ズーム拡大時に意図しない吸着を防ぐ下限 */
 export const SNAP_MIN_THRESHOLD_SEC = 0.03;
 
+/** ページめくり後に playhead を置く、可視タイムライン左端からの距離 (可視幅に対する比率) */
+export const SCROLL_PAGE_START_OFFSET_RATIO = 0.1;
+
 /** 通常 Snackbar の自動非表示までの秒数 */
 export const DEFAULT_SNACKBAR_TIMEOUT_SEC = 5;
 

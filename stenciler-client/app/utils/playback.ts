@@ -1,4 +1,4 @@
-import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, TRACK_HEADER_WIDTH } from '~/constants';
+import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, SCROLL_PAGE_START_OFFSET_RATIO, TRACK_HEADER_WIDTH } from '~/constants';
 import {
     activeMaskRegions,
     audioBufferSignal,
@@ -268,21 +268,21 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
 }
 
 
-/** 端からののりしろ (表示幅に対する比率)。この内側にシーク線が入ったらページめくり */
-const SCROLL_EDGE_MARGIN_RATIO = 0.1;
-
-/** flip 後に閾値境界へ再突入しないよう、のりしろ端から少しだけ内側へ寄せる (px) */
-const SCROLL_FLIP_POSITION_BUFFER_PX = 2;
-
 /** 手動シーク時に連続ページめくりする最大回数 (異常なループ防止) */
 const SCROLL_MAX_FLIPS_PER_SEEK = 64;
+
+
+export type SeekOptions = {
+    /** true なら REAPER 流の端ページめくりを行う (再生追随・キーボードシーク向け) */
+    shouldFlipPage?: boolean;
+};
 
 
 type FlipScrollMetrics = {
     playheadPx: number;
     visibleWidthPx: number;
     maxScrollLeft: number;
-    edgeMarginPx: number;
+    pageStartOffsetPx: number;
 };
 
 
@@ -298,16 +298,17 @@ function getFlipScrollMetrics(): FlipScrollMetrics | null {
         playheadPx: playheadSec.value * pixelsPerSecond.value,
         visibleWidthPx,
         maxScrollLeft: Math.max(0, TRACK_HEADER_WIDTH + timelineWidth.value - viewportWidth.value),
-        edgeMarginPx: visibleWidthPx * SCROLL_EDGE_MARGIN_RATIO,
+        pageStartOffsetPx: visibleWidthPx * SCROLL_PAGE_START_OFFSET_RATIO,
     };
 }
 
 
 /**
- * シーク線が左右端ののりしろ内に入ったら、反対側ののりしろ付近へ playhead を移す。
- * 右端閾値に達したら左端ののりしろ外側 (同じ距離)、左端閾値なら右端側へ移す
+ * REAPER 流のページめくり。
+ * playhead が可視領域の右端 / 左端に完全到達したときだけ scroll し、
+ * めくり後は playhead を左端 (または右端) から一定距離の位置へ置く
  *
- * @param maxFlips 1 回の呼び出しで許可するページめくり回数 (再生中は 1、手動シークは複数可)
+ * @param maxFlips 1 回の呼び出しで許可するページめくり回数 (再生中は 1、キーボードシークは複数可)
  */
 function flipScrollTowardPlayhead(maxFlips: number): void {
     const metrics = getFlipScrollMetrics();
@@ -318,21 +319,17 @@ function flipScrollTowardPlayhead(maxFlips: number): void {
         playheadPx,
         visibleWidthPx,
         maxScrollLeft,
-        edgeMarginPx,
+        pageStartOffsetPx,
     } = metrics;
     let newScrollLeft = scrollLeft.value;
     let flipCount = 0;
 
     while (flipCount < maxFlips) {
-        const visibleStartPx = newScrollLeft;
-        const visibleEndPx = visibleStartPx + visibleWidthPx;
-        const rightTriggerPx = visibleEndPx - edgeMarginPx;
-        const leftTriggerPx = visibleStartPx + edgeMarginPx;
+        const playheadScreenPx = playheadPx - newScrollLeft;
 
-        // 右端ののりしろ内 → 左端ののりしろと同じ距離の位置へ
-        if (playheadPx > rightTriggerPx && newScrollLeft < maxScrollLeft) {
-            const targetScreenPx = edgeMarginPx + SCROLL_FLIP_POSITION_BUFFER_PX;
-            const nextScrollLeft = Math.min(maxScrollLeft, playheadPx - targetScreenPx);
+        // 右端に完全到達: 左端から pageStartOffsetPx の位置へ playhead を移す
+        if (playheadScreenPx >= visibleWidthPx && newScrollLeft < maxScrollLeft) {
+            const nextScrollLeft = Math.min(maxScrollLeft, playheadPx - pageStartOffsetPx);
             if (Math.abs(nextScrollLeft - newScrollLeft) < 1) {
                 break;
             }
@@ -340,10 +337,9 @@ function flipScrollTowardPlayhead(maxFlips: number): void {
             flipCount += 1;
             continue;
         }
-        // 左端ののりしろ内 → 右端ののりしろと同じ距離の位置へ
-        if (playheadPx < leftTriggerPx && newScrollLeft > 0) {
-            const targetScreenPx = visibleWidthPx - edgeMarginPx - SCROLL_FLIP_POSITION_BUFFER_PX;
-            const nextScrollLeft = Math.max(0, playheadPx - targetScreenPx);
+        // 左端に完全到達: 右端から pageStartOffsetPx の位置へ playhead を移す
+        if (playheadScreenPx <= 0 && newScrollLeft > 0) {
+            const nextScrollLeft = Math.max(0, playheadPx - (visibleWidthPx - pageStartOffsetPx));
             if (Math.abs(nextScrollLeft - newScrollLeft) < 1) {
                 break;
             }
@@ -369,7 +365,7 @@ export function syncScrollToPlayheadDuringPlayback(): void {
 
 
 /**
- * 手動シーク後のページめくり。遠方へジャンプしたときは連続ページめくりを一括で適用する
+ * 手動シーク後のページめくり。キーボードシーク等で遠方へジャンプしたときは連続ページめくりを一括適用する
  */
 export function syncScrollToPlayheadAfterSeek(): void {
     flipScrollTowardPlayhead(SCROLL_MAX_FLIPS_PER_SEEK);
@@ -380,8 +376,11 @@ export function syncScrollToPlayheadAfterSeek(): void {
  * シーク (タイムライン上の特定秒に移動)。
  * 再生中であれば、その位置から再生を継続する。
  * 停止中・一時停止中は編集カーソル (playbackStartSec) も同じ位置へ動かす
+ *
+ * クリック操作では shouldFlipPage を付けず scroll を変えない。
+ * キーボードシーク・再生追随側だけ REAPER 流ページめくりを有効にする
  */
-export function seek(second: number): void {
+export function seek(second: number, options?: SeekOptions): void {
     const nextSecond = Math.min(Math.max(second, 0), durationSec.value);
     playheadSec.value = nextSecond;
     playbackOffsetSec.value = nextSecond;
@@ -392,19 +391,21 @@ export function seek(second: number): void {
     if (isPlaying.value === true) {
         void startPlayback(nextSecond);
     }
-    syncScrollToPlayheadAfterSeek();
+    if (options?.shouldFlipPage === true) {
+        syncScrollToPlayheadAfterSeek();
+    }
 }
 
 
 /** プロジェクト先頭 (0 秒) へ移動する */
 export function seekToProjectStart(): void {
-    seek(0);
+    seek(0, { shouldFlipPage: true });
 }
 
 
 /** プロジェクト末尾へ移動する */
 export function seekToProjectEnd(): void {
-    seek(durationSec.value);
+    seek(durationSec.value, { shouldFlipPage: true });
 }
 
 
