@@ -23,6 +23,79 @@ import {
 } from '~/stores/editor';
 
 
+/** SoundTouch の AudioWorkletNode (SSR では import せず、再生開始時だけ動的ロードする) */
+type SoundTouchWorkletNode = AudioWorkletNode & {
+    playbackRate: AudioParam;
+    pitch: AudioParam;
+};
+
+type SoundTouchNodeConstructor = {
+    register(context: BaseAudioContext, processorUrl: string | URL): Promise<void>;
+    new (options: { context: BaseAudioContext; outputChannelCount?: 1 | 2 }): SoundTouchWorkletNode;
+};
+
+/** SoundTouch AudioWorklet の登録済みフラグ (AudioContext ごとに1回だけ register する) */
+let isSoundTouchRegistered = false;
+
+/** 再生中の SoundTouchNode。stop 時に disconnect する */
+let activeSoundTouchNode: SoundTouchWorkletNode | null = null;
+
+/** SoundTouch モジュールの動的 import Promise (SSR 評価時に @soundtouchjs を読み込まないため) */
+let soundTouchRuntimePromise: Promise<{
+    SoundTouchNode: SoundTouchNodeConstructor;
+    processorUrl: string;
+}> | null = null;
+
+
+/**
+ * SoundTouch をブラウザ上だけ動的 import する。
+ * トップレベル import だと Remix SSR のモジュール評価段階で AudioWorkletNode 未定義エラーになる
+ */
+async function loadSoundTouchRuntime(): Promise<{
+    SoundTouchNode: SoundTouchNodeConstructor;
+    processorUrl: string;
+}> {
+    if (soundTouchRuntimePromise === null) {
+        soundTouchRuntimePromise = (async () => {
+            const [soundTouchModule, processorModule] = await Promise.all([
+                import('@soundtouchjs/audio-worklet'),
+                import('@soundtouchjs/audio-worklet/processor?url'),
+            ]);
+            return {
+                SoundTouchNode: soundTouchModule.SoundTouchNode as SoundTouchNodeConstructor,
+                processorUrl: processorModule.default,
+            };
+        })();
+    }
+    return soundTouchRuntimePromise;
+}
+
+
+/**
+ * SoundTouch の AudioWorklet を AudioContext に登録する
+ */
+async function ensureSoundTouchRegistered(context: AudioContext): Promise<SoundTouchNodeConstructor> {
+    const runtime = await loadSoundTouchRuntime();
+    if (isSoundTouchRegistered === true) {
+        return runtime.SoundTouchNode;
+    }
+    await runtime.SoundTouchNode.register(context, runtime.processorUrl);
+    isSoundTouchRegistered = true;
+    return runtime.SoundTouchNode;
+}
+
+
+/**
+ * BufferSource と SoundTouchNode の playbackRate / pitch を揃える。
+ * source の rate でテンポを変え、SoundTouch がピッチを元に戻す
+ */
+function applyPlaybackRateToNodes(source: AudioBufferSourceNode, soundTouchNode: SoundTouchWorkletNode, rate: number): void {
+    source.playbackRate.value = rate;
+    soundTouchNode.playbackRate.value = rate;
+    soundTouchNode.pitch.value = 1.0;
+}
+
+
 /**
  * 単一の AudioContext を返す (なければ生成)。
  * 毎回新規に作ると mobile Safari 等で AudioContext 上限に達するため、必ず使い回す
@@ -79,6 +152,7 @@ export function isMaskedSecond(second: number): boolean {
 export function applySoloAutomation(gain: GainNode, startOffsetSec: number, contextStartTime: number): void {
     const masks = activeMaskRegions.value;
     const hasAnySolo = soloSpeakerIds.value.size > 0;
+    const rate = playbackRate.value;
     gain.gain.cancelScheduledValues(contextStartTime);
 
     // ソロ ON の話者が居ない: 全区間そのまま再生
@@ -100,8 +174,9 @@ export function applySoloAutomation(gain: GainNode, startOffsetSec: number, cont
         }
         const relativeStart = Math.max(0, region.startSec - startOffsetSec);
         const relativeEnd = Math.max(0, region.endSec - startOffsetSec);
-        gain.gain.setValueAtTime(1, contextStartTime + relativeStart);
-        gain.gain.setValueAtTime(0, contextStartTime + relativeEnd);
+        // gain スケジュールは wall-clock 秒なので、ソース秒は playbackRate で割る
+        gain.gain.setValueAtTime(1, contextStartTime + relativeStart / rate);
+        gain.gain.setValueAtTime(0, contextStartTime + relativeEnd / rate);
     }
 }
 
@@ -121,6 +196,14 @@ export function stopPlayback(keepPlayhead = true): void {
             console.warn('Audio source was already stopped:', error);
         }
         audioSourceSignal.value = null;
+    }
+    if (activeSoundTouchNode !== null) {
+        try {
+            activeSoundTouchNode.disconnect();
+        } catch (error) {
+            console.warn('SoundTouch node was already disconnected:', error);
+        }
+        activeSoundTouchNode = null;
     }
     audioGainSignal.value = null;
     isPlaying.value = false;
@@ -147,18 +230,28 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
     if (context.state === 'suspended') {
         await context.resume();
     }
-
+    const SoundTouchNodeClass = await ensureSoundTouchRegistered(context);
     const source = context.createBufferSource();
+    const soundTouchNode = new SoundTouchNodeClass({ context, outputChannelCount: 1 });
     const gain = context.createGain();
     source.buffer = buffer;
-    source.playbackRate.value = playbackRate.value;
-    source.connect(gain);
+    applyPlaybackRateToNodes(source, soundTouchNode, playbackRate.value);
+    source.connect(soundTouchNode);
+    soundTouchNode.connect(gain);
     gain.connect(context.destination);
     applySoloAutomation(gain, safeOffsetSec, context.currentTime);
     source.start(0, safeOffsetSec);
     source.onended = () => {
         if (audioSourceSignal.value === source) {
             audioSourceSignal.value = null;
+            if (activeSoundTouchNode !== null) {
+                try {
+                    activeSoundTouchNode.disconnect();
+                } catch (error) {
+                    console.warn('SoundTouch node was already disconnected:', error);
+                }
+                activeSoundTouchNode = null;
+            }
             audioGainSignal.value = null;
             isPlaying.value = false;
             isPaused.value = true;
@@ -166,6 +259,7 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
     };
 
     audioSourceSignal.value = source;
+    activeSoundTouchNode = soundTouchNode;
     audioGainSignal.value = gain;
     playbackStartedAt.value = context.currentTime;
     playbackOffsetSec.value = safeOffsetSec;
@@ -177,8 +271,8 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
 /** 端からののりしろ (表示幅に対する比率)。この内側にシーク線が入ったらページめくり */
 const SCROLL_EDGE_MARGIN_RATIO = 0.1;
 
-/** 1 回のページめくりで進める表示幅の比率 */
-const SCROLL_PAGE_ADVANCE_RATIO = 0.9;
+/** flip 後に閾値境界へ再突入しないよう、のりしろ端から少しだけ内側へ寄せる (px) */
+const SCROLL_FLIP_POSITION_BUFFER_PX = 2;
 
 /** 手動シーク時に連続ページめくりする最大回数 (異常なループ防止) */
 const SCROLL_MAX_FLIPS_PER_SEEK = 64;
@@ -189,7 +283,6 @@ type FlipScrollMetrics = {
     visibleWidthPx: number;
     maxScrollLeft: number;
     edgeMarginPx: number;
-    pageAdvancePx: number;
 };
 
 
@@ -206,14 +299,13 @@ function getFlipScrollMetrics(): FlipScrollMetrics | null {
         visibleWidthPx,
         maxScrollLeft: Math.max(0, TRACK_HEADER_WIDTH + timelineWidth.value - viewportWidth.value),
         edgeMarginPx: visibleWidthPx * SCROLL_EDGE_MARGIN_RATIO,
-        pageAdvancePx: visibleWidthPx * SCROLL_PAGE_ADVANCE_RATIO,
     };
 }
 
 
 /**
- * シーク線が左右端ののりしろ内に入ったら、固定幅分だけ即座にスクロールする。
- * playhead の画面上位置へ追従させるようなスクロールは一切しない
+ * シーク線が左右端ののりしろ内に入ったら、反対側ののりしろ付近へ playhead を移す。
+ * 右端閾値に達したら左端ののりしろ外側 (同じ距離)、左端閾値なら右端側へ移す
  *
  * @param maxFlips 1 回の呼び出しで許可するページめくり回数 (再生中は 1、手動シークは複数可)
  */
@@ -222,7 +314,12 @@ function flipScrollTowardPlayhead(maxFlips: number): void {
     if (metrics === null) {
         return;
     }
-    const { playheadPx, visibleWidthPx, maxScrollLeft, edgeMarginPx, pageAdvancePx } = metrics;
+    const {
+        playheadPx,
+        visibleWidthPx,
+        maxScrollLeft,
+        edgeMarginPx,
+    } = metrics;
     let newScrollLeft = scrollLeft.value;
     let flipCount = 0;
 
@@ -232,20 +329,22 @@ function flipScrollTowardPlayhead(maxFlips: number): void {
         const rightTriggerPx = visibleEndPx - edgeMarginPx;
         const leftTriggerPx = visibleStartPx + edgeMarginPx;
 
-        // 右端ののりしろ内: 1 ページ分だけ進める
+        // 右端ののりしろ内 → 左端ののりしろと同じ距離の位置へ
         if (playheadPx > rightTriggerPx && newScrollLeft < maxScrollLeft) {
-            const nextScrollLeft = Math.min(maxScrollLeft, newScrollLeft + pageAdvancePx);
-            if (nextScrollLeft === newScrollLeft) {
+            const targetScreenPx = edgeMarginPx + SCROLL_FLIP_POSITION_BUFFER_PX;
+            const nextScrollLeft = Math.min(maxScrollLeft, playheadPx - targetScreenPx);
+            if (Math.abs(nextScrollLeft - newScrollLeft) < 1) {
                 break;
             }
             newScrollLeft = nextScrollLeft;
             flipCount += 1;
             continue;
         }
-        // 左端ののりしろ内: 1 ページ分だけ戻す
+        // 左端ののりしろ内 → 右端ののりしろと同じ距離の位置へ
         if (playheadPx < leftTriggerPx && newScrollLeft > 0) {
-            const nextScrollLeft = Math.max(0, newScrollLeft - pageAdvancePx);
-            if (nextScrollLeft === newScrollLeft) {
+            const targetScreenPx = visibleWidthPx - edgeMarginPx - SCROLL_FLIP_POSITION_BUFFER_PX;
+            const nextScrollLeft = Math.max(0, playheadPx - targetScreenPx);
+            if (Math.abs(nextScrollLeft - newScrollLeft) < 1) {
                 break;
             }
             newScrollLeft = nextScrollLeft;
@@ -255,7 +354,9 @@ function flipScrollTowardPlayhead(maxFlips: number): void {
         break;
     }
 
-    scrollLeft.value = newScrollLeft;
+    if (Math.abs(newScrollLeft - scrollLeft.value) > 0.5) {
+        scrollLeft.value = newScrollLeft;
+    }
 }
 
 
@@ -360,8 +461,8 @@ export function setPlaybackRate(rate: number): void {
     }
 
     playbackRate.value = nextRate;
-    if (source !== null) {
-        source.playbackRate.value = nextRate;
+    if (source !== null && activeSoundTouchNode !== null) {
+        applyPlaybackRateToNodes(source, activeSoundTouchNode, nextRate);
     }
 }
 
