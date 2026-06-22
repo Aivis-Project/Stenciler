@@ -55,19 +55,27 @@ export function formatShortcut(...keys: string[]): string {
 
 /**
  * 一時停止ショートカットのキー配列 (ショートカット一覧の kbd 表示用)
- * Mac でも Cmd + Space は Spotlight 検索に割り当てられており上書きできないため、OS 別出し分けは行わない
- * @returns ['Ctrl/Cmd', 'Space']
+ * Mac でも Control + Space で統一 (Cmd + Space は Spotlight 検索のため使わない)
+ * @returns ['Ctrl', 'Space']
  */
-export function getPauseShortcutKeys(): readonly ['Ctrl/Cmd', 'Space'] {
-    return ['Ctrl/Cmd', 'Space'];
+export function getPauseShortcutKeys(): readonly ['Ctrl', 'Space'] {
+    return ['Ctrl', 'Space'];
 }
 
 
 /**
- * 一時停止ショートカットの表示文言
- * Mac でも Cmd + Space は Spotlight 検索に割り当てられており上書きできないため、OS 別出し分けは行わない
- * @returns 常に Ctrl/Cmd + Space 形式
+ * Alt/Option + Space 一時停止ショートカットのキー配列 (ショートカット一覧の kbd 表示用)
+ * @returns [Option | Alt, 'Space']
+ */
+export function getAltPauseShortcutKeys(): readonly [ReturnType<typeof getAltKeyLabel>, 'Space'] {
+    return [getAltKeyLabel(), 'Space'];
+}
+
+
+/**
+ * 一時停止ショートカットの表示文言 (ツールチップ向け)
+ * @returns Ctrl + Space / Alt/Option + Space 形式
  */
 export function formatPauseShortcut(): string {
-    return formatShortcut(...getPauseShortcutKeys());
+    return `${formatShortcut(...getPauseShortcutKeys())} / ${formatShortcut(...getAltPauseShortcutKeys())}`;
 }

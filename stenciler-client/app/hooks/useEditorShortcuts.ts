@@ -24,7 +24,7 @@ import { setTimelineZoom } from '~/utils/timeline-zoom';
  * グローバルなキーボードショートカットを登録する。
  *
  * - Space: 再生 / 停止 (DAW 流: 停止すると再生開始位置に戻る)
- * - Ctrl/Cmd + Space: 一時停止 (シーク位置はそのまま。Mac では Spotlight 占有のため Ctrl/Cmd 併記)
+ * - Ctrl + Space / Alt/Option + Space: 一時停止 (シーク位置はそのまま)
  * - Mod + Z / Shift + Z: Undo / Redo (Mod = Cmd on Mac, Ctrl on Windows)
  * - Mod + S: 保存
  * - Delete / (Mod +) Backspace: 選択中リージョンを削除
@@ -37,7 +37,8 @@ import { setTimelineZoom } from '~/utils/timeline-zoom';
  *  - モーダル表示中は背景のショートカットを無効。
  *  - <input>/<textarea> 等の編集要素にフォーカスがあるときも本来の編集を優先する。
  *  - ただし「リージョン (button) にフォーカスがあるときの Delete/Backspace」は
- *    削除として扱う (リージョン選択 → そのまま削除キーで消したい)。
+ *    削除として扱う (リージョン選択 → そのまま削除キーで消したい)
+ *  - スライダー (range) やボタンにフォーカスがあっても capture 段階でショートカットを奪う
  */
 export function useEditorShortcuts(): void {
     const { show: showSnackbar } = useSnackbar();
@@ -96,18 +97,60 @@ export function useEditorShortcuts(): void {
             || isShortcutDialogOpen.value === true
         );
 
+        /** 文字入力のためにショートカットを譲るべき要素か (range スライダー等は含めない) */
         const isTextEntryTarget = (target: EventTarget | null): boolean => {
-            // 純粋な入力系 (テキスト入力・テキストエリア・編集可能要素) のときだけショートカットを譲る
             if (target instanceof HTMLElement === false) {
                 return false;
             }
             if (target.closest('[contenteditable=""], [contenteditable="true"]') !== null) {
                 return true;
             }
-            return target instanceof HTMLInputElement
-                || target instanceof HTMLTextAreaElement
-                || target instanceof HTMLSelectElement;
+            if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+                return true;
+            }
+            if (target instanceof HTMLInputElement) {
+                // ズーム用 range や HeroUI Slider 内の input[type=range] は DAW ショートカットを優先する
+                const nonTextInputTypes = new Set([
+                    'button',
+                    'checkbox',
+                    'color',
+                    'file',
+                    'hidden',
+                    'image',
+                    'radio',
+                    'range',
+                    'reset',
+                    'submit',
+                ]);
+                if (nonTextInputTypes.has(target.type.toLowerCase())) {
+                    return false;
+                }
+                return true;
+            }
+            return false;
         };
+
+        /** 一時停止ショートカット (Ctrl + Space または Alt/Option + Space) */
+        const isPauseShortcut = (event: KeyboardEvent): boolean => {
+            if (event.code !== 'Space') {
+                return false;
+            }
+            // Mac でも Control キー (ctrlKey) で統一。Cmd + Space は Spotlight 検索のため対象外
+            if (event.ctrlKey === true) {
+                return true;
+            }
+            // Shift 併用は再生/停止側 (Space) に任せないため、Alt/Option 単独のみ一時停止とみなす
+            return event.altKey === true && event.shiftKey === false;
+        };
+
+        /** 再生/停止ショートカット (修飾キーなし Space) */
+        const isPlayStopShortcut = (event: KeyboardEvent): boolean => (
+            event.code === 'Space'
+            && event.ctrlKey === false
+            && event.metaKey === false
+            && event.altKey === false
+            && event.shiftKey === false
+        );
 
         const zoomBy = (delta: number): void => {
             setTimelineZoom(pixelsPerSecond.value + delta);
@@ -150,24 +193,29 @@ export function useEditorShortcuts(): void {
                 return;
             }
 
-            // ***** 以降は入力要素にフォーカスがあれば全部譲る *****
-            if (isTextEntry === true) {
-                return;
-            }
-
-            // ***** 再生・停止系 *****
-            // HeroUI / React Aria の Button は Space の keydown で onPress を発火するため、
-            // preventDefault だけでは足りず stopPropagation で子要素へイベントが届くのを止める
-            if (event.code === 'Space' && isMeta === true) {
+            // ***** 再生・停止系 (テキスト入力中は Space 文字の入力を優先) *****
+            // capture + stopPropagation でスライダー・ボタン等のネイティブ Space 操作より先に奪う
+            if (isPauseShortcut(event) === true) {
+                if (isTextEntry === true) {
+                    return;
+                }
                 event.preventDefault();
                 event.stopPropagation();
                 pausePlayback();
                 return;
             }
-            if (event.code === 'Space') {
+            if (isPlayStopShortcut(event) === true) {
+                if (isTextEntry === true) {
+                    return;
+                }
                 event.preventDefault();
                 event.stopPropagation();
                 togglePlayStop();
+                return;
+            }
+
+            // ***** 以降は入力要素にフォーカスがあれば全部譲る *****
+            if (isTextEntry === true) {
                 return;
             }
 

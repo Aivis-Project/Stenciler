@@ -2,7 +2,7 @@ import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from
 import { Icon } from '@iconify-icon/react';
 
 import { isShortcutDialogOpen } from '~/stores/editor';
-import { getAltKeyLabel, getDeleteKeyLabel, getModKeyLabel, getPauseShortcutKeys } from '~/utils/shortcut-label';
+import { getAltKeyLabel, getAltPauseShortcutKeys, getDeleteKeyLabel, getModKeyLabel, getPauseShortcutKeys } from '~/utils/shortcut-label';
 
 
 type ShortcutGroup = {
@@ -25,6 +25,7 @@ function buildGroups(): ShortcutGroup[] {
             rows: [
                 { keys: ['Space'], description: '再生 / 停止 (停止すると再生開始位置に戻る)' },
                 { keys: [...getPauseShortcutKeys()], description: '一時停止 (位置はそのまま)' },
+                { keys: [...getAltPauseShortcutKeys()], description: '一時停止 (位置はそのまま)' },
             ],
         },
         {
