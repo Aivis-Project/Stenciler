@@ -216,7 +216,6 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
                         </Tooltip>
                     </div>
                 </div>
-                <div className="text-xs text-app-placeholder">Speaker {(speaker.order + 1).toString().padStart(2, '0')}</div>
             </aside>
 
             {/* ***** 右側: 波形 + リージョン (timelineWidth で実幅を持ち、水平スクロール対象になる) ***** */}

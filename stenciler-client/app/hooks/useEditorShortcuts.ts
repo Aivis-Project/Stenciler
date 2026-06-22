@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-import { ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC, ARROW_TAP_SEEK_PX } from '~/constants';
+import { ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC } from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     activeKeyRegions,
@@ -211,15 +211,10 @@ export function useEditorShortcuts(): void {
                     seekRelative(direction * stepSec);
                     return;
                 }
-                // 修飾なし: 短押しは px 単位の微調整、長押しは連続シーク (OS リピートは使わない)
+                // 修飾なし: 押している間だけ連続シーク (OS リピートは使わない)
                 if (event.repeat === true) {
                     return;
                 }
-                const tapSec = ARROW_TAP_SEEK_PX / pixelsPerSecond.value;
-                seek(
-                    Math.min(durationSec.value, Math.max(0, playheadSec.value + direction * tapSec)),
-                    { shouldFlipPage: true },
-                );
                 if (event.key === 'ArrowLeft') {
                     arrowHoldState.isLeftHeld = true;
                 } else {

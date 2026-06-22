@@ -21,10 +21,10 @@ export const SPEAKER_COLOR_PRESETS = ['#41A2EC', '#F5A623', '#FBEEEA', '#48C78E'
 export const TRACK_HEADER_WIDTH = 188;
 
 /** 起動時のトラック高さ (DAW 風に少し縦に余裕を持たせる) */
-export const DEFAULT_TRACK_HEIGHT = 118;
+export const DEFAULT_TRACK_HEIGHT = 88;
 
 /** ユーザーが縮められる下限 */
-export const MIN_TRACK_HEIGHT = 84;
+export const MIN_TRACK_HEIGHT = 80;
 
 /** ユーザーが広げられる上限 */
 export const MAX_TRACK_HEIGHT = 220;
@@ -42,7 +42,7 @@ export const MIN_PIXELS_PER_SECOND = 8;
 export const MAX_PIXELS_PER_SECOND = 400;
 
 /** 起動時のズーム値 */
-export const DEFAULT_PIXELS_PER_SECOND = 48;
+export const DEFAULT_PIXELS_PER_SECOND = 40;
 
 /** 再生速度スライダーの下限 (0.5 倍速) */
 export const MIN_PLAYBACK_RATE = 0.5;
@@ -65,11 +65,8 @@ export const SNAP_MIN_THRESHOLD_SEC = 0.03;
 /** ページめくり後に playhead を置く、可視タイムライン左端からの距離 (可視幅に対する比率) */
 export const SCROLL_PAGE_START_OFFSET_RATIO = 0.1;
 
-/** 左右矢印キーを短く押したときの移動量 (タイムライン上の px 換算)。ズームに応じて秒数に変換する */
-export const ARROW_TAP_SEEK_PX = 4;
-
 /** 左右矢印キー長押し時の連続シーク速度 (秒 / 秒) */
-export const ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC = 0.35;
+export const ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC = 2.0;
 
 /** 通常 Snackbar の自動非表示までの秒数 */
 export const DEFAULT_SNACKBAR_TIMEOUT_SEC = 5;
