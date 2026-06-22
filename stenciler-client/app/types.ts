@@ -38,14 +38,30 @@ export type VADSegment = {
 };
 
 /**
+ * エディタ UI の表示・操作設定 (プロジェクト JSON に保存する)
+ */
+export type ProjectEditorSettings = {
+    pixelsPerSecond: number;
+    trackHeight: number;
+    playbackRate: number;
+    isSnapEnabled: boolean;
+};
+
+/**
  * 保存される JSON プロジェクトのスキーマ。
  * version は将来の互換切り替えのために残し、現状は常に 1。
  */
 export type ProjectFile = {
     version: 1;
     audioFileName: string;
+    /** 保存時点の音声長 (秒)。旧形式 JSON では省略されている場合がある */
+    durationSec?: number;
     speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order'>>;
     regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec'>>;
+    /** FireRedVAD の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
+    vadSegments?: VADSegment[];
+    /** タイムライン倍率・再生速度・スナップなどの UI 設定 */
+    editorSettings?: ProjectEditorSettings;
 };
 
 /**

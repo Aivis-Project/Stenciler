@@ -21,6 +21,7 @@ import {
     vadSegments,
     viewportWidth,
 } from '~/stores/editor';
+import { markProjectDirty } from '~/utils/project';
 import { extendActivePttRegions } from '~/utils/regions';
 
 
@@ -467,6 +468,7 @@ export function setPlaybackRate(rate: number): void {
     if (source !== null && activeSoundTouchNode !== null) {
         applyPlaybackRateToNodes(source, activeSoundTouchNode, nextRate);
     }
+    markProjectDirty();
 }
 
 

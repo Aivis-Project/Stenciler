@@ -54,14 +54,37 @@ export async function loadVAD(file: File): Promise<VADSegment[]> {
 
 
 /**
+ * エディタ起動の準備処理で `loadEditorAudio` に渡すオプション
+ */
+export type LoadEditorAudioOptions = {
+    /** あらかじめデコード済みの AudioBuffer (二重デコードを避ける) */
+    decodedBuffer?: AudioBuffer;
+    /** プロジェクト JSON に保存済みの VAD 結果 (条件を満たすときだけ渡す) */
+    cachedVadSegments?: VADSegment[];
+};
+
+
+/**
  * エディタ起動の準備処理: 音声デコード + VAD 実行。
  * 両方の成功後にまとめて画面状態へ反映する (失敗時は古い音声がエディタに残らない)
  */
-export async function loadEditorAudio(file: File, handle: FileSystemFileHandleLike | null, showSnackbar: SnackbarShow): Promise<void> {
+export async function loadEditorAudio(
+    file: File,
+    handle: FileSystemFileHandleLike | null,
+    showSnackbar: SnackbarShow,
+    options?: LoadEditorAudioOptions,
+): Promise<void> {
     isLoadingProject.value = true;
     try {
-        const decodedBuffer = await decodeAudio(file);
-        const detectedVADSegments = await loadVAD(file);
+        const decodedBuffer = options?.decodedBuffer ?? await decodeAudio(file);
+        let detectedVADSegments: VADSegment[];
+        if (options?.cachedVadSegments !== undefined) {
+            detectedVADSegments = options.cachedVadSegments;
+            showSnackbar('success', `保存済みの VAD 結果 (${detectedVADSegments.length}区間) を読み込みました。`);
+        } else {
+            detectedVADSegments = await loadVAD(file);
+            showSnackbar('success', `FireRedVAD で${detectedVADSegments.length}区間を検出しました。`);
+        }
         // 旧音声の再生が残ったまま波形だけ新しくなると、聞こえる音と編集位置がずれる
         stopPlayback(false);
         audioFile.value = file;
@@ -71,7 +94,6 @@ export async function loadEditorAudio(file: File, handle: FileSystemFileHandleLi
         playheadSec.value = 0;
         playbackOffsetSec.value = 0;
         playbackStartSec.value = 0;
-        showSnackbar('success', `FireRedVAD で${detectedVADSegments.length}区間を検出しました。`);
     } finally {
         isLoadingProject.value = false;
     }

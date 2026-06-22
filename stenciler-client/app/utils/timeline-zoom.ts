@@ -10,6 +10,7 @@ import {
     scrollLeft,
     viewportWidth,
 } from '~/stores/editor';
+import { markProjectDirty } from '~/utils/project';
 
 
 /**
@@ -40,4 +41,5 @@ export function setTimelineZoom(nextPixelsPerSecond: number, anchorSec?: number)
 
     scrollLeft.value = Math.min(maxScrollLeft, Math.max(0, nextScrollLeft));
     pixelsPerSecond.value = clampedPixelsPerSecond;
+    markProjectDirty();
 }

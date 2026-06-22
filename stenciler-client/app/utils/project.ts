@@ -1,22 +1,227 @@
-import { DEFAULT_SPEAKERS } from '~/constants';
 import {
+    DEFAULT_IS_SNAP_ENABLED,
+    DEFAULT_PIXELS_PER_SECOND,
+    DEFAULT_PLAYBACK_RATE,
+    DEFAULT_SPEAKERS,
+    DEFAULT_TRACK_HEIGHT,
+    MAX_PIXELS_PER_SECOND,
+    MAX_PLAYBACK_RATE,
+    MAX_TRACK_HEIGHT,
+    MIN_PIXELS_PER_SECOND,
+    MIN_PLAYBACK_RATE,
+    MIN_TRACK_HEIGHT,
+} from '~/constants';
+import {
+    audioBufferSignal,
     audioFile,
     historyRedoStack,
     historyUndoStack,
     isProjectDirty,
     isSaving,
+    isSnapEnabled,
     orderedSpeakers,
+    pixelsPerSecond,
+    playbackRate,
     projectFileHandle,
     projectFileName,
     regions,
     speakers,
+    trackHeight,
+    vadSegments,
 } from '~/stores/editor';
 import Utils from '~/utils';
 import { downloadBlob, isPickerAbortError } from '~/utils/picker';
 import { createRegionId } from '~/utils/regions';
 
-import type { HistorySnapshot, ProjectFile } from '~/types';
+import type { HistorySnapshot, ProjectEditorSettings, ProjectFile, VADSegment } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
+
+
+/**
+ * プロジェクト JSON に書き出す秒数表記へ丸める。
+ * 浮動小数点の誤差で読み込み時の照合が外れないよう、regions と同じ 3 桁精度に揃える
+ * @param durationSec 音声長 (秒)
+ * @returns 小数第 3 位まで丸めた秒数
+ */
+export function normalizeDurationSec(durationSec: number): number {
+    return Number(durationSec.toFixed(3));
+}
+
+
+/**
+ * プロジェクトに記録された音声長と、実際にデコードした音声長が一致するか判定する
+ * @param recordedDurationSec プロジェクト JSON の durationSec
+ * @param actualDurationSec デコード後 AudioBuffer の duration
+ * @returns 丸め後の値が一致すれば true
+ */
+export function isProjectDurationMatch(recordedDurationSec: number, actualDurationSec: number): boolean {
+    return normalizeDurationSec(recordedDurationSec) === normalizeDurationSec(actualDurationSec);
+}
+
+
+/**
+ * プロジェクト JSON に保存済みの VAD 結果をそのまま使えるか判定する。
+ * 音声ファイル名・音声長・VAD 配列の 3 点が揃っている旧形式以外は再実行する
+ * @param project 読み込んだプロジェクト JSON
+ * @param audioFileName スタート画面で選んだ音声ファイル名
+ * @param actualDurationSec デコード後の音声長 (秒)
+ * @returns キャッシュ利用可能なら true
+ */
+export function canUseProjectVadCache(project: ProjectFile, audioFileName: string, actualDurationSec: number): boolean {
+    if (project.vadSegments === undefined || Array.isArray(project.vadSegments) === false) {
+        return false;
+    }
+    if (project.durationSec === undefined) {
+        return false;
+    }
+    if (project.audioFileName !== audioFileName) {
+        return false;
+    }
+    return isProjectDurationMatch(project.durationSec, actualDurationSec) === true;
+}
+
+
+/**
+ * 数値を min/max の範囲内に収める
+ * @param value 対象値
+ * @param min 下限
+ * @param max 上限
+ * @returns クランプ後の値
+ */
+function clampNumber(value: number, min: number, max: number): number {
+    return Math.min(max, Math.max(min, value));
+}
+
+
+/**
+ * VAD セグメント 1 件の形を検証する
+ * @param raw パース済み JSON の 1 要素
+ * @returns 妥当な VADSegment なら true
+ */
+function isValidVadSegment(raw: unknown): raw is VADSegment {
+    if (typeof raw !== 'object' || raw === null) {
+        return false;
+    }
+    const segment = raw as Record<string, unknown>;
+    return typeof segment.startSec === 'number'
+        && typeof segment.endSec === 'number'
+        && typeof segment.confidence === 'number'
+        && segment.startSec >= 0
+        && segment.endSec >= segment.startSec
+        && segment.confidence >= 0
+        && segment.confidence <= 1;
+}
+
+
+/**
+ * editorSettings の形を検証する
+ * @param raw パース済み JSON の editorSettings
+ * @returns 妥当な ProjectEditorSettings なら true
+ */
+function isValidEditorSettings(raw: unknown): raw is ProjectEditorSettings {
+    if (typeof raw !== 'object' || raw === null) {
+        return false;
+    }
+    const settings = raw as Record<string, unknown>;
+    return typeof settings.pixelsPerSecond === 'number'
+        && typeof settings.trackHeight === 'number'
+        && typeof settings.playbackRate === 'number'
+        && typeof settings.isSnapEnabled === 'boolean';
+}
+
+
+/**
+ * プロジェクト JSON の任意フィールドを検証する (旧形式は必須以外を省略可)
+ * @param rawProject パース直後のオブジェクト
+ */
+function validateOptionalProjectFields(rawProject: Record<string, unknown>): void {
+    if ('durationSec' in rawProject && rawProject.durationSec !== undefined) {
+        if (typeof rawProject.durationSec !== 'number' || rawProject.durationSec < 0) {
+            throw new Error('Project durationSec must be a non-negative number.');
+        }
+    }
+    if ('vadSegments' in rawProject && rawProject.vadSegments !== undefined) {
+        if (Array.isArray(rawProject.vadSegments) === false) {
+            throw new Error('Project vadSegments must be an array.');
+        }
+        for (const segment of rawProject.vadSegments) {
+            if (isValidVadSegment(segment) === false) {
+                throw new Error('Project vadSegments contains an invalid segment.');
+            }
+        }
+    }
+    if ('editorSettings' in rawProject && rawProject.editorSettings !== undefined) {
+        if (isValidEditorSettings(rawProject.editorSettings) === false) {
+            throw new Error('Project editorSettings is invalid.');
+        }
+    }
+}
+
+
+/**
+ * エディタ UI 設定を既定値へ戻す。
+ * 新規プロジェクト開始時とスタート画面へ戻るときに使う
+ */
+export function resetEditorSettingsToDefaults(): void {
+    pixelsPerSecond.value = DEFAULT_PIXELS_PER_SECOND;
+    trackHeight.value = DEFAULT_TRACK_HEIGHT;
+    playbackRate.value = DEFAULT_PLAYBACK_RATE;
+    isSnapEnabled.value = DEFAULT_IS_SNAP_ENABLED;
+}
+
+
+/**
+ * プロジェクト JSON に保存された UI 設定を signal へ反映する。
+ * 欠落している旧形式 JSON は既定値のままにする
+ * @param project 読み込んだプロジェクト JSON
+ */
+export function applyProjectEditorSettings(project: ProjectFile): void {
+    const settings = project.editorSettings;
+    if (settings === undefined) {
+        resetEditorSettingsToDefaults();
+        return;
+    }
+    pixelsPerSecond.value = clampNumber(settings.pixelsPerSecond, MIN_PIXELS_PER_SECOND, MAX_PIXELS_PER_SECOND);
+    trackHeight.value = clampNumber(settings.trackHeight, MIN_TRACK_HEIGHT, MAX_TRACK_HEIGHT);
+    playbackRate.value = clampNumber(settings.playbackRate, MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE);
+    isSnapEnabled.value = settings.isSnapEnabled;
+}
+
+
+/**
+ * プロジェクト JSON へ保存する UI 設定を現在の signal から組み立てる
+ * @returns editorSettings オブジェクト
+ */
+function buildProjectEditorSettings(): ProjectEditorSettings {
+    return {
+        pixelsPerSecond: pixelsPerSecond.value,
+        trackHeight: trackHeight.value,
+        playbackRate: playbackRate.value,
+        isSnapEnabled: isSnapEnabled.value,
+    };
+}
+
+
+/**
+ * プロジェクト JSON へ保存する VAD 結果を現在の signal から組み立てる
+ * @returns VAD セグメント配列
+ */
+function buildProjectVadSegments(): VADSegment[] {
+    return vadSegments.value.map((segment) => ({
+        startSec: Number(segment.startSec.toFixed(3)),
+        endSec: Number(segment.endSec.toFixed(3)),
+        confidence: Number(segment.confidence.toFixed(4)),
+    }));
+}
+
+
+/**
+ * プロジェクトに未保存の変更があることを記録する。
+ * UI 設定 (ズーム・速度・スナップ) の変更でも保存対象になる
+ */
+export function markProjectDirty(): void {
+    isProjectDirty.value = true;
+}
 
 
 /**
@@ -27,6 +232,7 @@ export function buildProjectFile(): ProjectFile {
     return {
         version: 1,
         audioFileName: audioFile.value?.name ?? '',
+        durationSec: normalizeDurationSec(audioBufferSignal.value?.duration ?? 0),
         speakers: orderedSpeakers.value.map((speaker, order) => ({
             id: speaker.id,
             name: speaker.name,
@@ -40,6 +246,8 @@ export function buildProjectFile(): ProjectFile {
                 startSec: Number(region.startSec.toFixed(3)),
                 endSec: Number(region.endSec.toFixed(3)),
             })),
+        vadSegments: buildProjectVadSegments(),
+        editorSettings: buildProjectEditorSettings(),
     };
 }
 
@@ -61,6 +269,7 @@ export async function readProjectFile(file: File): Promise<ProjectFile> {
         throw new Error('Project speakers and regions must be arrays.');
     }
 
+    validateOptionalProjectFields(rawProject as Record<string, unknown>);
     return rawProject as ProjectFile;
 }
 

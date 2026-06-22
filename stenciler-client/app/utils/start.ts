@@ -29,8 +29,17 @@ import {
 import Utils from '~/utils';
 import { loadEditorAudio } from '~/utils/api';
 import { isPickerAbortError, isSupportedAudioFile, shouldShowLocalFileError } from '~/utils/picker';
-import { stopPlayback } from '~/utils/playback';
-import { applyProjectSnapshot, createProjectSnapshotFromFile, readProjectFile } from '~/utils/project';
+import { decodeAudio, stopPlayback } from '~/utils/playback';
+import {
+    applyProjectEditorSettings,
+    applyProjectSnapshot,
+    canUseProjectVadCache,
+    createProjectSnapshotFromFile,
+    isProjectDurationMatch,
+    normalizeDurationSec,
+    readProjectFile,
+    resetEditorSettingsToDefaults,
+} from '~/utils/project';
 
 import type { FileSystemFileHandleLike } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
@@ -168,9 +177,32 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
         // 既存プロジェクトの中身に問題がある場合は、音声状態を書き換える前にここで止める
         const parsedProject = project !== null ? createProjectSnapshotFromFile(project) : null;
 
-        await loadEditorAudio(file, startAudioFileHandle.value, showSnackbar);
-        if (parsedProject !== null) {
+        const decodedBuffer = await decodeAudio(file);
+        const actualDurationSec = normalizeDurationSec(decodedBuffer.duration);
+
+        // 記録済みの音声長と一致しない場合は、別の音声ファイルを選んでいる
+        if (startProjectMode.value === 'existing' && project !== null && project.durationSec !== undefined) {
+            if (isProjectDurationMatch(project.durationSec, actualDurationSec) === false) {
+                showSnackbar(
+                    'error',
+                    '選択した音声の長さが、プロジェクトファイルに記録された音声と一致しません。対応する音声ファイルを選び直してください。',
+                );
+                return;
+            }
+        }
+
+        const cachedVadSegments = project !== null && canUseProjectVadCache(project, file.name, actualDurationSec) === true
+            ? project.vadSegments
+            : undefined;
+
+        await loadEditorAudio(file, startAudioFileHandle.value, showSnackbar, {
+            decodedBuffer,
+            cachedVadSegments,
+        });
+
+        if (parsedProject !== null && project !== null) {
             applyProjectSnapshot(parsedProject);
+            applyProjectEditorSettings(project);
             projectFileHandle.value = startProjectFileHandle.value;
             projectFileName.value = startProjectFile.value?.name ?? 'stenciler-project.json';
         } else {
@@ -178,6 +210,7 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
             regions.value = [];
             historyUndoStack.value = [];
             historyRedoStack.value = [];
+            resetEditorSettingsToDefaults();
             projectFileHandle.value = null;
             projectFileName.value = `${file.name.replace(/\.[^.]+$/, '')}.stenciler.json`;
         }
@@ -230,6 +263,7 @@ export function returnToStartScreen(): void {
     historyUndoStack.value = [];
     historyRedoStack.value = [];
     activeKeyRegions.value = {};
+    resetEditorSettingsToDefaults();
     isProjectDirty.value = false;
     isReturnStartDialogOpen.value = false;
     resetStartSelections();

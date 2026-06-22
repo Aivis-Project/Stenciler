@@ -7,6 +7,7 @@ import {
     MIN_TRACK_HEIGHT,
 } from '~/constants';
 import { pixelsPerSecond, trackHeight } from '~/stores/editor';
+import { markProjectDirty } from '~/utils/project';
 import { setTimelineZoom } from '~/utils/timeline-zoom';
 
 
@@ -38,6 +39,7 @@ export default function FloatingZoom() {
                         onChange={(value) => {
                             if (typeof value === 'number') {
                                 trackHeight.value = value;
+                                markProjectDirty();
                             }
                         }}
                     />

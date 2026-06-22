@@ -28,7 +28,7 @@ import { exportConcatenatedZip, exportSegmentZip } from '~/utils/export';
 import { formatTime } from '~/utils/format';
 import { redo, undo } from '~/utils/history';
 import { pausePlayback, seekToProjectEnd, seekToProjectStart, setPlaybackRate, togglePlayStop } from '~/utils/playback';
-import { saveProject } from '~/utils/project';
+import { markProjectDirty, saveProject } from '~/utils/project';
 import { formatPauseShortcut, formatShortcut, getModKeyLabel } from '~/utils/shortcut-label';
 
 
@@ -157,7 +157,10 @@ export default function EditorHeader() {
                     <Switch
                         size="sm"
                         isSelected={isSnapEnabled.value}
-                        onValueChange={(value) => { isSnapEnabled.value = value; }}
+                        onValueChange={(value) => {
+                            isSnapEnabled.value = value;
+                            markProjectDirty();
+                        }}
                     >スナップ</Switch>
                 </div>
             </div>

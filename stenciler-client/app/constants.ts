@@ -53,6 +53,9 @@ export const MAX_PLAYBACK_RATE = 2;
 /** 起動時の再生速度 */
 export const DEFAULT_PLAYBACK_RATE = 1;
 
+/** 起動時のスナップ ON/OFF */
+export const DEFAULT_IS_SNAP_ENABLED = true;
+
 /** リージョンを「リサイズ可能」と判定する端からの距離 (px) */
 export const REGION_EDGE_GRAB_PX = 8;
 
