@@ -22,6 +22,30 @@ export function createRegionId(): string {
 
 
 /**
+ * 話者タグ ID を生成する。
+ * 命名規則は話者の追加分 (`speaker-${UUID}`) と揃え、Region.tagId 経由で rename に耐える設計
+ */
+export function createTagId(): string {
+    return `tag-${Utils.createUUID()}`;
+}
+
+
+/**
+ * 指定リージョンに紐づくタグを更新する。
+ * `null` を渡すとタグを外して通常発話 (タグなし) に戻す
+ *
+ * @param regionId 対象リージョン ID
+ * @param tagId 新しいタグ ID。`null` でタグなし
+ */
+export function setRegionTag(regionId: string, tagId: string | null): void {
+    pushHistory();
+    regions.value = regions.value.map((region) => (
+        region.id === regionId ? { ...region, tagId } : region
+    ));
+}
+
+
+/**
  * リージョンを与えた範囲で新規追加する。
  * 同一話者の既存リージョンと重なる範囲があれば、その重なり部分を新規優先で除外する
  *
@@ -45,6 +69,7 @@ export function addRegion(speakerId: string, startSec: number, endSec: number, a
         speakerId,
         startSec: Number(normalizedStart.toFixed(3)),
         endSec: Number(normalizedEnd.toFixed(3)),
+        tagId: null,
     };
     // 同一話者の重複は不許可なので、新規優先で重なる範囲を持つ既存リージョンを除外する
     regions.value = [
@@ -179,7 +204,8 @@ export function beginPushToTalk(key: string): void {
             region.speakerId !== speaker.id
             || !(startSec >= region.startSec && startSec <= region.endSec)
         )),
-        { id: regionId, speakerId: speaker.id, startSec, endSec: startSec },
+        // PTT で新規発番するリージョンは常にタグなしから始める (タグ設定は確定後に右クリックで付与)
+        { id: regionId, speakerId: speaker.id, startSec, endSec: startSec, tagId: null },
     ];
     activeKeyRegions.value = {
         ...activeKeyRegions.value,

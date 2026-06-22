@@ -192,3 +192,94 @@
     line-height: 1.7;
     text-align: center;
 }
+
+// ***** タグ管理セクション *****
+
+.speaker-definition-dialog__tag-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 38px;
+}
+
+.speaker-definition-dialog__tag-section-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: rgb(var(--text-placeholder));
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.speaker-definition-dialog__tag-section-caption {
+    color: rgb(var(--text-placeholder));
+    font-size: 0.7rem;
+    font-weight: 400;
+}
+
+.speaker-definition-dialog__tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.speaker-definition-dialog__tag-chip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px 2px 8px;
+    border: 1px solid rgb(var(--color-border));
+    border-radius: 999px;
+    background: rgb(var(--background-normal));
+    color: rgb(var(--text-light));
+}
+
+.speaker-definition-dialog__tag-input {
+    width: 100px;
+    padding: 2px 4px;
+    border: 0;
+    background: transparent;
+    color: rgb(var(--text-normal));
+    font-size: 0.75rem;
+    outline: none;
+
+    &:focus {
+        background: rgb(var(--background-light-hover));
+        border-radius: 6px;
+    }
+}
+
+.speaker-definition-dialog__tag-remove {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    color: rgb(var(--text-placeholder));
+    transition: color 0.15s ease, background-color 0.15s ease;
+
+    &:hover {
+        background: rgb(var(--background-light-hover));
+        color: rgb(var(--color-highlight));
+    }
+}
+
+.speaker-definition-dialog__tag-add {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border: 1px dashed rgb(var(--color-border-light));
+    border-radius: 999px;
+    background: transparent;
+    color: rgb(var(--text-placeholder));
+    font-size: 0.75rem;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+
+    &:hover {
+        border-color: rgb(var(--color-primary));
+        background: rgb(var(--color-primary) / 8%);
+        color: rgb(var(--text-normal));
+    }
+}

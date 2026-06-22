@@ -2,6 +2,7 @@ import { Icon } from '@iconify-icon/react';
 import { useEffect } from 'react';
 
 import EditorScreen from '~/components/editor/EditorScreen';
+import ExportFilterDialog from '~/components/editor/ExportFilterDialog';
 import ReturnStartDialog from '~/components/editor/ReturnStartDialog';
 import ShortcutDialog from '~/components/editor/ShortcutDialog';
 import SpeakerDefinitionDialog from '~/components/SpeakerDefinitionDialog';
@@ -45,9 +46,25 @@ export default function Index() {
         pushHistory();
         const nextSpeakers = editingSpeakers.value.map((speaker, order) => ({ ...speaker, order }));
         const nextSpeakerIds = new Set(nextSpeakers.map((speaker) => speaker.id));
+        // 話者ごとに有効なタグ ID 集合を作っておき、削除されたタグを参照しているリージョンは tagId を null に戻す
+        const validTagIdsBySpeaker = new Map(
+            nextSpeakers.map((speaker) => [speaker.id, new Set(speaker.tags.map((tag) => tag.id))]),
+        );
 
         // 削除済み話者のリージョンは画面にも書き出しにも出せなくなるため、適用時に同時に除外する
-        regions.value = regions.value.filter((region) => nextSpeakerIds.has(region.speakerId));
+        regions.value = regions.value
+            .filter((region) => nextSpeakerIds.has(region.speakerId))
+            .map((region) => {
+                if (region.tagId === null) {
+                    return region;
+                }
+                const validTags = validTagIdsBySpeaker.get(region.speakerId);
+                // 親話者が削除した (= 当該タグ ID が消えた) ら、リージョンはタグなしへ降格する
+                if (validTags === undefined || validTags.has(region.tagId) === false) {
+                    return { ...region, tagId: null };
+                }
+                return region;
+            });
         speakers.value = nextSpeakers;
         isSpeakerDialogOpen.value = false;
     };
@@ -83,6 +100,7 @@ export default function Index() {
             />
             <ReturnStartDialog />
             <ShortcutDialog />
+            <ExportFilterDialog />
         </main>
     );
 }

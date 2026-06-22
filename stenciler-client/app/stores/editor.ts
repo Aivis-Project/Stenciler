@@ -1,10 +1,10 @@
 import { computed, signal } from '@preact/signals-react';
 
 import {
+    createDefaultSpeakers,
     DEFAULT_IS_SNAP_ENABLED,
     DEFAULT_PIXELS_PER_SECOND,
     DEFAULT_PLAYBACK_RATE,
-    DEFAULT_SPEAKERS,
     DEFAULT_TRACK_HEIGHT,
     TRACK_HEADER_WIDTH,
 } from '~/constants';
@@ -181,7 +181,7 @@ export const pixelsPerSecond = signal(DEFAULT_PIXELS_PER_SECOND);
 // ***** 話者・リージョン・VAD *****
 
 /** 話者一覧 */
-export const speakers = signal<Speaker[]>(DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker })));
+export const speakers = signal<Speaker[]>(createDefaultSpeakers());
 
 /** リージョン一覧 (時系列ソートはしない、必要な箇所で都度行う) */
 export const regions = signal<Region[]>([]);
@@ -208,7 +208,12 @@ export const activeKeyRegions = signal<Record<string, ActiveKeyRegion>>({});
 // ***** 話者設定ダイアログの編集状態 *****
 
 /** 話者設定ダイアログを開いている間の編集中スナップショット */
-export const editingSpeakers = signal<Speaker[]>(DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker })));
+export const editingSpeakers = signal<Speaker[]>(createDefaultSpeakers());
+
+// ***** 音声書き出しダイアログ *****
+
+/** 音声書き出しダイアログを開いているか */
+export const isExportDialogOpen = signal(false);
 
 // ***** 前処理ダイアログ *****
 

@@ -27,10 +27,12 @@ import {
 import { Icon } from '@iconify-icon/react';
 
 import Utils from '~/utils';
+import { createTagId } from '~/utils/regions';
 
 import styles from './SpeakerDefinitionDialog.module.scss';
 
 import type { DragEndEvent } from '@dnd-kit/core';
+import type { SpeakerTag } from '~/types';
 
 
 export type SpeakerDefinitionItem = {
@@ -39,6 +41,7 @@ export type SpeakerDefinitionItem = {
     color: string;
     order: number;
     isSolo: boolean;
+    tags: SpeakerTag[];
 };
 
 type SpeakerDefinitionDialogProps = {
@@ -52,7 +55,7 @@ type SpeakerDefinitionDialogProps = {
 
 /**
  * 話者オブジェクト1件分の編集カード。
- * ドラッグハンドル・名前・色・削除を1つのオブジェクト UI としてまとめる
+ * ドラッグハンドル・名前・色・タグ・削除を1つのオブジェクト UI としてまとめる
  */
 function SortableSpeakerCard({
     speaker,
@@ -61,6 +64,9 @@ function SortableSpeakerCard({
     onNameChange,
     onColorChange,
     onRemove,
+    onAddTag,
+    onTagNameChange,
+    onRemoveTag,
     canRemove,
 }: {
     speaker: SpeakerDefinitionItem;
@@ -69,6 +75,9 @@ function SortableSpeakerCard({
     onNameChange: (id: string, name: string) => void;
     onColorChange: (id: string, color: string) => void;
     onRemove: (id: string) => void;
+    onAddTag: (speakerId: string) => void;
+    onTagNameChange: (speakerId: string, tagId: string, name: string) => void;
+    onRemoveTag: (speakerId: string, tagId: string) => void;
     canRemove: boolean;
 }) {
     const {
@@ -161,6 +170,47 @@ function SortableSpeakerCard({
                         );
                     })}
                 </div>
+
+                {/* ***** タグ管理: 同一話者の中で『吐息』『歌唱』のような枝分かれを残すための任意ラベル ***** */}
+                <div className={styles['speaker-definition-dialog__tag-section']}>
+                    <div className={styles['speaker-definition-dialog__tag-section-header']}>
+                        <Icon icon="solar:tag-bold" width={14} />
+                        <span>タグ</span>
+                        <span className={styles['speaker-definition-dialog__tag-section-caption']}>
+                            同一話者の中で別ラベルとして残したい区間に付与
+                        </span>
+                    </div>
+                    <div className={styles['speaker-definition-dialog__tag-list']}>
+                        {speaker.tags.map((tag) => (
+                            <div key={tag.id} className={styles['speaker-definition-dialog__tag-chip']}>
+                                <input
+                                    type="text"
+                                    aria-label="タグ名"
+                                    className={styles['speaker-definition-dialog__tag-input']}
+                                    value={tag.name}
+                                    placeholder="タグ名"
+                                    onChange={(event) => onTagNameChange(speaker.id, tag.id, event.target.value)}
+                                />
+                                <button
+                                    type="button"
+                                    aria-label={`${tag.name || 'タグ'} を削除`}
+                                    className={styles['speaker-definition-dialog__tag-remove']}
+                                    onClick={() => onRemoveTag(speaker.id, tag.id)}
+                                >
+                                    <Icon icon="solar:close-circle-bold" width={14} />
+                                </button>
+                            </div>
+                        ))}
+                        <button
+                            type="button"
+                            className={styles['speaker-definition-dialog__tag-add']}
+                            onClick={() => onAddTag(speaker.id)}
+                        >
+                            <Icon icon="solar:add-circle-bold" width={14} />
+                            <span>タグを追加</span>
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
     );
@@ -222,8 +272,38 @@ export default function SpeakerDefinitionDialog({
                 color: colorPresets[nextIndex % colorPresets.length],
                 order: nextIndex,
                 isSolo: false,
+                tags: [],
             },
         ].map((speaker, order) => ({ ...speaker, order })));
+    };
+
+    const addTag = (speakerId: string): void => {
+        // タグは話者ごとに独立。追加時は空名のまま生成し、ユーザーが直後に入力する想定
+        onSpeakersChange(speakers.map((speaker) => (
+            speaker.id === speakerId
+                ? { ...speaker, tags: [...speaker.tags, { id: createTagId(), name: '' }] }
+                : speaker
+        )));
+    };
+
+    const updateTagName = (speakerId: string, tagId: string, name: string): void => {
+        onSpeakersChange(speakers.map((speaker) => (
+            speaker.id === speakerId
+                ? {
+                    ...speaker,
+                    tags: speaker.tags.map((tag) => (tag.id === tagId ? { ...tag, name } : tag)),
+                }
+                : speaker
+        )));
+    };
+
+    const removeTag = (speakerId: string, tagId: string): void => {
+        // タグ削除はダイアログ内でのみ。リージョンの tagId 参照は反映時に親側で null へ落とす
+        onSpeakersChange(speakers.map((speaker) => (
+            speaker.id === speakerId
+                ? { ...speaker, tags: speaker.tags.filter((tag) => tag.id !== tagId) }
+                : speaker
+        )));
     };
 
     const handleDragEnd = (event: DragEndEvent): void => {
@@ -275,6 +355,9 @@ export default function SpeakerDefinitionDialog({
                                                     onNameChange={updateSpeakerName}
                                                     onColorChange={updateSpeakerColor}
                                                     onRemove={removeSpeaker}
+                                                    onAddTag={addTag}
+                                                    onTagNameChange={updateTagName}
+                                                    onRemoveTag={removeTag}
                                                     canRemove={speakers.length > 1}
                                                 />
                                             ))}

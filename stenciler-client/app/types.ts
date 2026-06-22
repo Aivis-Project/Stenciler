@@ -5,8 +5,21 @@
 
 
 /**
+ * 同一話者の発話区間に紐づける任意ラベル。
+ * 例: 「吐息」「エコー」「歌唱」など、同じ人物だが embedding 上同一判定しづらいものを別グループとして残す
+ *
+ * 設計意図: 表示名 (`name`) を rename しても既存リージョン参照が壊れないよう `id` と `name` を分離している
+ * (話者と同じ思想)。タグごとの色やアイコンは持たない: 同一話者の中の枝分かれなので話者カラーを継承し、
+ * 矩形左上のテキスト表示で識別する
+ */
+export type SpeakerTag = {
+    id: string;
+    name: string;
+};
+
+/**
  * 話者ひとり分の定義。
- * トラック表示・色・キー番号 (順序)・ソロ状態を保持する。
+ * トラック表示・色・キー番号 (順序)・ソロ状態・任意タグ群を保持する。
  */
 export type Speaker = {
     id: string;
@@ -14,17 +27,21 @@ export type Speaker = {
     color: string;
     order: number;
     isSolo: boolean;
+    /** 当該話者に紐づくタグ定義群。空配列はタグなしの話者 */
+    tags: SpeakerTag[];
 };
 
 /**
  * 話者ごとの選択範囲 (リージョン)。
  * `id` はフロント内部での識別用で、JSON 書き出し時には捨てて再生成する。
+ * `tagId` は当該話者のタグ ID 参照。`null` はタグなし (= 通常発話)
  */
 export type Region = {
     id: string;
     speakerId: string;
     startSec: number;
     endSec: number;
+    tagId: string | null;
 };
 
 /**
@@ -56,8 +73,8 @@ export type ProjectFile = {
     audioFileName: string;
     /** 保存時点の音声長 (秒)。旧形式 JSON では省略されている場合がある */
     durationSec?: number;
-    speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order'>>;
-    regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec'>>;
+    speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order' | 'tags'>>;
+    regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec' | 'tagId'>>;
     /** FireRedVAD の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
     vadSegments?: VADSegment[];
     /** タイムライン倍率・再生速度・スナップなどの UI 設定 */

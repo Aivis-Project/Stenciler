@@ -1,4 +1,4 @@
-import { DEFAULT_PLAYBACK_RATE, DEFAULT_SPEAKERS } from '~/constants';
+import { createDefaultSpeakers, DEFAULT_PLAYBACK_RATE } from '~/constants';
 import {
     activeKeyRegions,
     audioBufferSignal,
@@ -206,7 +206,7 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
             projectFileHandle.value = startProjectFileHandle.value;
             projectFileName.value = startProjectFile.value?.name ?? 'stenciler-project.json';
         } else {
-            speakers.value = DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker }));
+            speakers.value = createDefaultSpeakers();
             regions.value = [];
             historyUndoStack.value = [];
             historyRedoStack.value = [];
@@ -258,7 +258,7 @@ export function returnToStartScreen(): void {
     selectedRegionId.value = null;
     projectFileHandle.value = null;
     projectFileName.value = '';
-    speakers.value = DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker }));
+    speakers.value = createDefaultSpeakers();
     regions.value = [];
     historyUndoStack.value = [];
     historyRedoStack.value = [];

@@ -1,4 +1,4 @@
-import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Slider, Switch, Tooltip } from '@heroui/react';
+import { Button, Slider, Switch, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 
 import {
@@ -10,6 +10,7 @@ import {
     durationSec,
     editingSpeakers,
     isEditorReady,
+    isExportDialogOpen,
     isExporting,
     isPaused,
     isPlaying,
@@ -24,7 +25,6 @@ import {
     playbackRate,
     playheadSec,
 } from '~/stores/editor';
-import { exportConcatenatedZip, exportSegmentZip } from '~/utils/export';
 import { formatTime } from '~/utils/format';
 import { redo, undo } from '~/utils/history';
 import { pausePlayback, seekToProjectEnd, seekToProjectStart, setPlaybackRate, togglePlayStop } from '~/utils/playback';
@@ -175,34 +175,14 @@ export default function EditorHeader() {
                         onPress={() => void saveProject(showSnackbar)}
                     >保存</Button>
                 </Tooltip>
-                <Tooltip content="話者ごとに切り出した FLAC 音声を ZIP でまとめて書き出す">
-                    <div>
-                        <Dropdown placement="bottom-end">
-                            <DropdownTrigger>
-                                <Button
-                                    variant="flat"
-                                    isLoading={isExporting.value}
-                                    isDisabled={isExporting.value}
-                                    startContent={isExporting.value === true ? undefined : <Icon icon="solar:export-bold" width={18} />}
-                                    endContent={isExporting.value === true ? undefined : <Icon icon="solar:alt-arrow-down-bold" width={16} />}
-                                >音声書き出し</Button>
-                            </DropdownTrigger>
-                            <DropdownMenu aria-label="音声書き出し">
-                                <DropdownItem
-                                    key="segments"
-                                    description="各選択区間を個別ファイルとして ZIP にまとめる"
-                                    startContent={<Icon icon="solar:zip-file-bold" width={18} />}
-                                    onPress={() => void exportSegmentZip(showSnackbar)}
-                                >区間ごとに分割して書き出す</DropdownItem>
-                                <DropdownItem
-                                    key="concatenated"
-                                    description="各話者の全区間を無音でつないで1ファイルにする"
-                                    startContent={<Icon icon="solar:archive-bold" width={18} />}
-                                    onPress={() => void exportConcatenatedZip(showSnackbar)}
-                                >話者ごとに連結して書き出す</DropdownItem>
-                            </DropdownMenu>
-                        </Dropdown>
-                    </div>
+                <Tooltip content="書き出すモード・話者・タグを選択して FLAC 音声を ZIP に固める">
+                    <Button
+                        variant="flat"
+                        isLoading={isExporting.value}
+                        isDisabled={isExporting.value}
+                        startContent={isExporting.value === true ? undefined : <Icon icon="solar:export-bold" width={18} />}
+                        onPress={() => { isExportDialogOpen.value = true; }}
+                    >音声書き出し</Button>
                 </Tooltip>
                 <Tooltip content="話者の追加・削除・並び替え">
                     <Button

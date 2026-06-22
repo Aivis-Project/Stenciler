@@ -1,19 +1,29 @@
+import Utils from '~/utils';
+
 import type { Speaker } from '~/types';
 
 
 /**
- * 起動直後に並んでいる既定の話者セット。
- * UI 上で何も読み込まれていないときの「最低3人」を最初から並べておく
+ * 起動直後に並んでいる既定の話者セットを生成する。
+ * UI 上で何も読み込まれていないときの「最低3人」を最初から並べておく。
+ *
+ * 設計意図: ID は呼び出しごとに新規 UUID を発番する。
+ * re-mount や再起動で値が変わっても、ロード済みプロジェクト JSON 側の
+ * speakerId 参照はファイル内の話者定義と照合するので壊れない。
+ *
+ * @returns 既定の話者 3 人分の `Speaker` 配列 (タグは空、順序は 0,1,2)
  */
-export const DEFAULT_SPEAKERS: Speaker[] = [
-    { id: 'speaker1', name: '話者A', color: '#41A2EC', order: 0, isSolo: false },
-    { id: 'speaker2', name: '話者B', color: '#F5A623', order: 1, isSolo: false },
-    { id: 'speaker3', name: '話者C', color: '#FBEEEA', order: 2, isSolo: false },
-];
+export function createDefaultSpeakers(): Speaker[] {
+    return [
+        { id: `speaker-${Utils.createUUID()}`, name: '話者A', color: '#41A2EC', order: 0, isSolo: false, tags: [] },
+        { id: `speaker-${Utils.createUUID()}`, name: '話者B', color: '#F5A623', order: 1, isSolo: false, tags: [] },
+        { id: `speaker-${Utils.createUUID()}`, name: '話者C', color: '#FBEEEA', order: 2, isSolo: false, tags: [] },
+    ];
+}
 
 /**
  * 話者カラーピッカーで提示する標準色。
- * トラックの視認性とコントラストを意識して、彩度の高い 6色を用意している
+ * トラックの視認性とコントラストを意識して、彩度の高い6色を用意している。
  */
 export const SPEAKER_COLOR_PRESETS = ['#41A2EC', '#F5A623', '#FBEEEA', '#48C78E', '#F14668', '#B47CFF'];
 

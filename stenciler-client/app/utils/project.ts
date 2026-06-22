@@ -1,8 +1,8 @@
 import {
+    createDefaultSpeakers,
     DEFAULT_IS_SNAP_ENABLED,
     DEFAULT_PIXELS_PER_SECOND,
     DEFAULT_PLAYBACK_RATE,
-    DEFAULT_SPEAKERS,
     DEFAULT_TRACK_HEIGHT,
     MAX_PIXELS_PER_SECOND,
     MAX_PLAYBACK_RATE,
@@ -33,7 +33,7 @@ import Utils from '~/utils';
 import { downloadBlob, isPickerAbortError } from '~/utils/picker';
 import { createRegionId } from '~/utils/regions';
 
-import type { HistorySnapshot, ProjectEditorSettings, ProjectFile, VADSegment } from '~/types';
+import type { HistorySnapshot, ProjectEditorSettings, ProjectFile, SpeakerTag, VADSegment } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
 
 
@@ -127,6 +127,24 @@ function isValidEditorSettings(raw: unknown): raw is ProjectEditorSettings {
         && typeof settings.trackHeight === 'number'
         && typeof settings.playbackRate === 'number'
         && typeof settings.isSnapEnabled === 'boolean';
+}
+
+
+/**
+ * 話者タグ 1 件分の形を検証する。
+ * `id` と `name` が文字列であることだけを確認する (rename に耐える設計なので構造は最小)
+ *
+ * @param raw パース済み JSON のタグオブジェクト
+ * @returns 妥当な SpeakerTag なら true
+ */
+function isValidSpeakerTag(raw: unknown): raw is SpeakerTag {
+    if (typeof raw !== 'object' || raw === null) {
+        return false;
+    }
+    const tag = raw as Record<string, unknown>;
+    return typeof tag.id === 'string'
+        && tag.id.length > 0
+        && typeof tag.name === 'string';
 }
 
 
@@ -238,6 +256,8 @@ export function buildProjectFile(): ProjectFile {
             name: speaker.name,
             color: speaker.color,
             order,
+            // タグ定義 (id, name の最小ペア) は話者と一緒に永続化する
+            tags: speaker.tags.map((tag) => ({ id: tag.id, name: tag.name })),
         })),
         regions: regions.value
             .filter((region) => region.endSec > region.startSec)
@@ -245,6 +265,8 @@ export function buildProjectFile(): ProjectFile {
                 speakerId: region.speakerId,
                 startSec: Number(region.startSec.toFixed(3)),
                 endSec: Number(region.endSec.toFixed(3)),
+                // タグなしリージョンは tagId: null として保存し、復元時の判定をシンプルに保つ
+                tagId: region.tagId,
             })),
         vadSegments: buildProjectVadSegments(),
         editorSettings: buildProjectEditorSettings(),
@@ -277,14 +299,31 @@ export async function readProjectFile(file: File): Promise<ProjectFile> {
 /**
  * 読み込んだ JSON を `HistorySnapshot` 形式 (speakers + regions) に変換する。
  * 開始ボタン押下後にこれを使って一度に画面へ流し込む
+ *
+ * 後方互換: 旧形式の JSON は `tags` / `tagId` を持たないので、欠落時は空配列・null として補う。
+ * これによりタグ機能を導入する前のプロジェクトファイルもそのまま読み込める
  */
 export function createProjectSnapshotFromFile(project: ProjectFile): HistorySnapshot {
     const loadedSpeakers = project.speakers
-        .map((speaker) => ({ ...speaker, isSolo: false }))
+        .map((speaker) => {
+            // tags が無い (旧形式) もしくは形が違うものは安全側で空配列にフォールバック
+            const rawTags = Array.isArray(speaker.tags) ? speaker.tags : [];
+            const validatedTags: SpeakerTag[] = rawTags
+                .filter(isValidSpeakerTag)
+                .map((tag) => ({ id: tag.id, name: tag.name }));
+            return {
+                id: speaker.id,
+                name: speaker.name,
+                color: speaker.color,
+                order: speaker.order,
+                isSolo: false,
+                tags: validatedTags,
+            };
+        })
         .sort((a, b) => a.order - b.order);
 
     return {
-        speakers: loadedSpeakers.length > 0 ? loadedSpeakers : DEFAULT_SPEAKERS.map((speaker) => ({ ...speaker })),
+        speakers: loadedSpeakers.length > 0 ? loadedSpeakers : createDefaultSpeakers(),
         regions: project.regions
             .filter((region) => region.endSec > region.startSec)
             .map((region) => ({
@@ -292,6 +331,8 @@ export function createProjectSnapshotFromFile(project: ProjectFile): HistorySnap
                 speakerId: region.speakerId,
                 startSec: region.startSec,
                 endSec: region.endSec,
+                // 旧形式は tagId フィールド自体が無いので null として扱う
+                tagId: typeof region.tagId === 'string' ? region.tagId : null,
             })),
     };
 }

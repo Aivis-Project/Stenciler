@@ -1,0 +1,222 @@
+import {
+    Button,
+    Checkbox,
+    Modal,
+    ModalBody,
+    ModalContent,
+    ModalFooter,
+    ModalHeader,
+    RadioGroup,
+    Radio,
+} from '@heroui/react';
+import { Icon } from '@iconify-icon/react';
+import { signal } from '@preact/signals-react';
+import { useEffect, useRef } from 'react';
+
+import { useSnackbar } from '~/contexts/snackbar';
+import {
+    isExportDialogOpen,
+    isExporting,
+    orderedSpeakers,
+} from '~/stores/editor';
+import {
+    buildDefaultExportFilter,
+    exportConcatenatedZip,
+    exportSegmentZip,
+} from '~/utils/export';
+
+import styles from './ExportFilterDialog.module.scss';
+
+import type { ExportFilter } from '~/utils/export';
+
+
+/** 書き出しモード: 区間分割 / 連結 */
+type ExportMode = 'segments' | 'concatenated';
+
+
+/**
+ * 「音声書き出し」前にユーザーに対象話者・タグ・モードを選ばせるダイアログ。
+ *
+ * 設計意図:
+ *  - ダイアログを開いた瞬間に「全話者・全タグ ON」のフィルタを初期化することで、何も操作しなくても今までと
+ *    同じ「全部書き出し」になる
+ *  - 話者単位 / タグ単位を二段チェックボックスツリーで表現し、書き出し後の TTS 学習素材選別が機械化しやすい
+ *    (例: 「話者Aのタグなしだけ書き出して TTS 学習」「話者Bの歌唱だけ書き出して別データセット」など)
+ *  - エクスポート用フィルタは「ダイアログを閉じるまでのローカル状態」にとどめ、グローバルストアに残さない
+ */
+/** @useSignals */
+export default function ExportFilterDialog() {
+    const { show: showSnackbar } = useSnackbar();
+
+    // ダイアログ内のローカル signal: 書き出しモードと、話者ごとに ON のタグ ID 集合
+    const modeRef = useRef(signal<ExportMode>('segments'));
+    const filterRef = useRef(signal<ExportFilter>({ speakerTagSelections: new Map() }));
+    const mode = modeRef.current;
+    const filter = filterRef.current;
+
+    // ダイアログが開かれた瞬間に、現在の話者構成から「全選択」の初期フィルタを組み直す
+    useEffect(() => {
+        if (isExportDialogOpen.value === true) {
+            filter.value = buildDefaultExportFilter();
+            mode.value = 'segments';
+        }
+        // 開閉トリガーは isExportDialogOpen の値変化なので、それだけを依存に持たせる
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isExportDialogOpen.value]);
+
+    const closeDialog = () => { isExportDialogOpen.value = false; };
+
+    // 話者全体の ON/OFF を切り替える。OFF にすると当該話者のタグ集合を空にする (= 何も含めない)
+    const toggleSpeaker = (speakerId: string, isChecked: boolean): void => {
+        const nextMap = new Map(filter.value.speakerTagSelections);
+        if (isChecked === true) {
+            const speaker = orderedSpeakers.value.find((item) => item.id === speakerId);
+            if (speaker === undefined) {
+                return;
+            }
+            const allTagIds: Array<string | null> = [null, ...speaker.tags.map((tag) => tag.id)];
+            nextMap.set(speakerId, new Set<string | null>(allTagIds));
+        } else {
+            nextMap.set(speakerId, new Set<string | null>());
+        }
+        filter.value = { speakerTagSelections: nextMap };
+    };
+
+    // 個別タグ ON/OFF を切り替える。`tagIdOrNull = null` はタグなし (= 通常発話) の切替
+    const toggleTag = (speakerId: string, tagIdOrNull: string | null, isChecked: boolean): void => {
+        const nextMap = new Map(filter.value.speakerTagSelections);
+        const previousSet = nextMap.get(speakerId) ?? new Set<string | null>();
+        const nextSet = new Set<string | null>(previousSet);
+        if (isChecked === true) {
+            nextSet.add(tagIdOrNull);
+        } else {
+            nextSet.delete(tagIdOrNull);
+        }
+        nextMap.set(speakerId, nextSet);
+        filter.value = { speakerTagSelections: nextMap };
+    };
+
+    const runExport = async (): Promise<void> => {
+        // バリデーション: 何も選択されていなければエラー通知して閉じない
+        const totalSelected = Array.from(filter.value.speakerTagSelections.values())
+            .reduce((sum, set) => sum + set.size, 0);
+        if (totalSelected === 0) {
+            showSnackbar('warning', '書き出し対象に少なくとも 1 つ選択してください。');
+            return;
+        }
+        if (mode.value === 'segments') {
+            await exportSegmentZip(showSnackbar, filter.value);
+        } else {
+            await exportConcatenatedZip(showSnackbar, filter.value);
+        }
+        // 書き出し成否に関わらずダイアログは閉じる (失敗時のメッセージは Snackbar に出す)
+        closeDialog();
+    };
+
+    return (
+        <Modal
+            size="2xl"
+            isOpen={isExportDialogOpen.value}
+            onOpenChange={(open) => { isExportDialogOpen.value = open; }}
+            scrollBehavior="inside"
+        >
+            <ModalContent>
+                <ModalHeader className="flex flex-col gap-1">
+                    <span>音声書き出し</span>
+                    <p className="text-sm font-normal text-app-placeholder">
+                        書き出すモード・話者・タグを選択して、ZIP に固める内容を絞り込めます
+                    </p>
+                </ModalHeader>
+                <ModalBody className={styles['export-filter-dialog__modal-body']}>
+                    {/* ***** 書き出しモード切替 ***** */}
+                    <div className={styles['export-filter-dialog__section']}>
+                        <div className={styles['export-filter-dialog__section-title']}>書き出しモード</div>
+                        <RadioGroup
+                            orientation="horizontal"
+                            value={mode.value}
+                            onValueChange={(value) => { mode.value = value as ExportMode; }}
+                        >
+                            <Radio value="segments" description="各選択区間を個別 FLAC として ZIP に詰める">
+                                区間ごとに分割
+                            </Radio>
+                            <Radio value="concatenated" description="話者ごとに全区間を 1.5 秒無音でつないで 1 ファイルにする">
+                                話者ごとに連結
+                            </Radio>
+                        </RadioGroup>
+                    </div>
+
+                    {/* ***** 話者 × タグ ツリー ***** */}
+                    <div className={styles['export-filter-dialog__section']}>
+                        <div className={styles['export-filter-dialog__section-title']}>
+                            書き出し対象 (話者・タグ)
+                        </div>
+                        <div className={styles['export-filter-dialog__tree']}>
+                            {orderedSpeakers.value.map((speaker) => {
+                                const tagSelection = filter.value.speakerTagSelections.get(speaker.id) ?? new Set<string | null>();
+                                const totalTagCount = speaker.tags.length + 1; // +1 はタグなし
+                                const isAllSelected = tagSelection.size >= totalTagCount;
+                                const isPartiallySelected = tagSelection.size > 0 && isAllSelected === false;
+                                return (
+                                    <div key={speaker.id} className={styles['export-filter-dialog__speaker-block']}>
+                                        <div
+                                            className={styles['export-filter-dialog__speaker-row']}
+                                            style={{ borderLeftColor: speaker.color }}
+                                        >
+                                            <Checkbox
+                                                isSelected={isAllSelected}
+                                                isIndeterminate={isPartiallySelected}
+                                                onValueChange={(value) => toggleSpeaker(speaker.id, value)}
+                                            >
+                                                <span className={styles['export-filter-dialog__speaker-name']}>
+                                                    {speaker.name}
+                                                </span>
+                                            </Checkbox>
+                                        </div>
+                                        <div className={styles['export-filter-dialog__tag-row']}>
+                                            {/* タグなし (通常発話) */}
+                                            <Checkbox
+                                                size="sm"
+                                                isSelected={tagSelection.has(null)}
+                                                onValueChange={(value) => toggleTag(speaker.id, null, value)}
+                                            >
+                                                <span className={styles['export-filter-dialog__tag-label']}>
+                                                    タグなし (通常発話)
+                                                </span>
+                                            </Checkbox>
+                                            {speaker.tags.map((tag) => (
+                                                <Checkbox
+                                                    key={tag.id}
+                                                    size="sm"
+                                                    isSelected={tagSelection.has(tag.id)}
+                                                    onValueChange={(value) => toggleTag(speaker.id, tag.id, value)}
+                                                >
+                                                    <span className={styles['export-filter-dialog__tag-label']}>
+                                                        <Icon icon="solar:tag-bold" width={12} />
+                                                        <span>{tag.name || '(無名タグ)'}</span>
+                                                    </span>
+                                                </Checkbox>
+                                            ))}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </ModalBody>
+                <ModalFooter>
+                    <Button
+                        variant="flat"
+                        startContent={<Icon icon="solar:close-circle-bold" width={18} />}
+                        onPress={closeDialog}
+                    >閉じる</Button>
+                    <Button
+                        color="primary"
+                        isLoading={isExporting.value}
+                        startContent={isExporting.value === true ? undefined : <Icon icon="solar:export-bold" width={18} />}
+                        onPress={() => void runExport()}
+                    >書き出す</Button>
+                </ModalFooter>
+            </ModalContent>
+        </Modal>
+    );
+}

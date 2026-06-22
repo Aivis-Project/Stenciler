@@ -159,6 +159,8 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
             speakerId: region.speaker_id,
             startSec: region.start_sec,
             endSec: region.end_sec,
+            // クラスタリング自動検出で追加されるリージョンは常にタグなしから始める (タグ付与は手動)
+            tagId: null,
         }));
     if (additions.length === 0) {
         showSnackbar('warning', '既存の選択範囲と重ならない自動検出区間はありませんでした。');

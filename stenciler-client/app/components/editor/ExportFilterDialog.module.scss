@@ -1,0 +1,64 @@
+.export-filter-dialog__modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.export-filter-dialog__section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.export-filter-dialog__section-title {
+    color: rgb(var(--text-normal));
+    font-size: 0.875rem;
+    font-weight: 700;
+}
+
+.export-filter-dialog__tree {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: min(46vh, 460px);
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+.export-filter-dialog__speaker-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgb(var(--background-light));
+}
+
+.export-filter-dialog__speaker-row {
+    display: flex;
+    align-items: center;
+    padding-left: 8px;
+    border-left: 3px solid rgb(var(--color-primary));
+}
+
+.export-filter-dialog__speaker-name {
+    margin-left: 4px;
+    color: rgb(var(--text-normal));
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.export-filter-dialog__tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 4px 0 4px 36px;
+}
+
+.export-filter-dialog__tag-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: rgb(var(--text-light));
+    font-size: 0.8rem;
+}

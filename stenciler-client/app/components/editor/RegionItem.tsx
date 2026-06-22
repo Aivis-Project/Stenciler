@@ -10,9 +10,10 @@ import {
     pixelsPerSecond,
     regions,
     selectedRegionId,
+    speakers,
 } from '~/stores/editor';
 import { pushHistory } from '~/utils/history';
-import { deleteRegion, finalizeRegionOverlap, resolveSpeakerIdFromClientY } from '~/utils/regions';
+import { deleteRegion, finalizeRegionOverlap, resolveSpeakerIdFromClientY, setRegionTag } from '~/utils/regions';
 import { snapSecond } from '~/utils/snapping';
 
 import styles from './RegionItem.module.scss';
@@ -56,6 +57,13 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const pps = pixelsPerSecond.value;
     const leftPx = region.startSec * pps;
     const widthPx = Math.max(4, (region.endSec - region.startSec) * pps);
+
+    // 親話者から「タグ群」と「現在のタグ表示名」を引いて、UI のラベルとメニュー選択肢に使う
+    const ownerSpeaker = speakers.value.find((speaker) => speaker.id === region.speakerId);
+    const availableTags = ownerSpeaker?.tags ?? [];
+    const activeTag = region.tagId === null ? null : availableTags.find((tag) => tag.id === region.tagId) ?? null;
+    // 矩形が短すぎるときはラベルが隣のリージョンに重なって見苦しいので、最低幅を確保できるときだけ表示する
+    const isTagLabelVisible = activeTag !== null && widthPx >= 56;
 
     const cleanupDocumentDrag = () => {
         if (dragCleanupRef.current !== null) {
@@ -256,6 +264,13 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                     onPointerMove={onResizePointerMove}
                     onPointerUp={onResizePointerUp}
                 />
+                {/* タグが付与されている時だけ、矩形左上にアイコン + 名前のチップを出して識別可能にする */}
+                {isTagLabelVisible === true && activeTag !== null && (
+                    <div className={styles['region__tag-label']}>
+                        <Icon icon="solar:tag-bold" width={11} />
+                        <span>{activeTag.name || '(無名タグ)'}</span>
+                    </div>
+                )}
             </div>
 
             {/* ***** 右クリックコンテキストメニュー + クリック貫通防止のバックドロップ ***** */}
@@ -299,6 +314,65 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                         onMouseDown={(event) => event.stopPropagation()}
                         onContextMenu={(event) => event.preventDefault()}
                     >
+                        {/* ***** タグ選択メニュー: 当該話者のタグが定義されているときだけ表示する ***** */}
+                        {availableTags.length > 0 && (
+                            <>
+                                <div className={styles['region-context-menu__separator']}>タグ</div>
+                                <button
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={region.tagId === null}
+                                    className={[
+                                        styles['region-context-menu__item'],
+                                        region.tagId === null ? styles['region-context-menu__item--active'] : '',
+                                    ].join(' ')}
+                                    onPointerDown={(event) => event.stopPropagation()}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        // タグを外して「通常発話」に戻す
+                                        setRegionTag(region.id, null);
+                                        closeMenu();
+                                    }}
+                                >
+                                    <Icon
+                                        icon={region.tagId === null ? 'solar:check-circle-bold' : 'solar:close-circle-line-duotone'}
+                                        width={16}
+                                    />
+                                    タグなし (通常発話)
+                                </button>
+                                {availableTags.map((tag) => {
+                                    const isCurrent = region.tagId === tag.id;
+                                    return (
+                                        <button
+                                            key={tag.id}
+                                            type="button"
+                                            role="menuitemradio"
+                                            aria-checked={isCurrent}
+                                            className={[
+                                                styles['region-context-menu__item'],
+                                                isCurrent === true ? styles['region-context-menu__item--active'] : '',
+                                            ].join(' ')}
+                                            onPointerDown={(event) => event.stopPropagation()}
+                                            onMouseDown={(event) => event.stopPropagation()}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                // すでに当該タグ付与済みの場合も再確定で OK (Undo で戻せる)
+                                                setRegionTag(region.id, tag.id);
+                                                closeMenu();
+                                            }}
+                                        >
+                                            <Icon
+                                                icon={isCurrent === true ? 'solar:check-circle-bold' : 'solar:tag-bold'}
+                                                width={16}
+                                            />
+                                            {tag.name || '(無名タグ)'}
+                                        </button>
+                                    );
+                                })}
+                                <div className={styles['region-context-menu__separator']} />
+                            </>
+                        )}
                         <button
                             type="button"
                             role="menuitem"
