@@ -50,9 +50,6 @@ export const isPreprocessDialogOpen = signal(false);
 /** 話者設定ダイアログを開いているか */
 export const isSpeakerDialogOpen = signal(false);
 
-/** 出力ダイアログを開いているか */
-export const isExportDialogOpen = signal(false);
-
 /** 開始画面に戻る確認ダイアログを開いているか (未保存変更がある場合だけ表示) */
 export const isReturnStartDialogOpen = signal(false);
 

@@ -5,28 +5,14 @@ import {
     isExporting,
     isFFmpegLoaded,
     orderedSpeakers,
-    projectFileName,
     regions,
     speakers,
 } from '~/stores/editor';
 import { audioBufferToWAVBlob, encodeWAVBlobToFLAC, loadFFmpeg } from '~/utils/ffmpeg';
 import { formatTime, sanitizeExportFilenameStem } from '~/utils/format';
 import { downloadBlob } from '~/utils/picker';
-import { buildProjectFile } from '~/utils/project';
 
 import type { SnackbarShow } from '~/utils/types';
-
-
-/**
- * プロジェクト JSON を別ファイルとして書き出す (上書き保存とは別の経路)
- */
-export async function exportProjectJSON(showSnackbar: SnackbarShow): Promise<void> {
-    downloadBlob(
-        new Blob([JSON.stringify(buildProjectFile(), null, 2)], { type: 'application/json' }),
-        projectFileName.value || 'stenciler-project.json',
-    );
-    showSnackbar('success', 'プロジェクト JSON をエクスポートしました。');
-}
 
 
 /**
@@ -71,10 +57,10 @@ export async function exportSegmentZip(showSnackbar: SnackbarShow): Promise<void
 
         const blob = await zip.generateAsync({ type: 'blob' });
         downloadBlob(blob, 'stenciler-segments.zip');
-        showSnackbar('success', '話者ごとのセグメント FLAC zip をエクスポートしました。');
+        showSnackbar('success', '区間ごとに分割した音声を書き出しました。');
     } catch (error) {
         console.error('Failed to export segment FLAC zip:', error);
-        showSnackbar('error', 'セグメント FLAC zip のエクスポートに失敗しました。選択範囲と FFmpeg のログを確認してください。');
+        showSnackbar('error', '分割音声の書き出しに失敗しました。選択区間と FFmpeg のログを確認してください。');
     } finally {
         isExporting.value = false;
     }
@@ -145,10 +131,10 @@ export async function exportConcatenatedZip(showSnackbar: SnackbarShow): Promise
         }
         const blob = await zip.generateAsync({ type: 'blob' });
         downloadBlob(blob, 'stenciler-concatenated.zip');
-        showSnackbar('success', '話者ごとの連結 FLAC zip をエクスポートしました。');
+        showSnackbar('success', '話者ごとに連結した音声を書き出しました。');
     } catch (error) {
         console.error('Failed to export concatenated FLAC zip:', error);
-        showSnackbar('error', '連結 FLAC zip のエクスポートに失敗しました。選択範囲と FFmpeg のログを確認してください。');
+        showSnackbar('error', '連結音声の書き出しに失敗しました。選択区間と FFmpeg のログを確認してください。');
     } finally {
         isExporting.value = false;
     }

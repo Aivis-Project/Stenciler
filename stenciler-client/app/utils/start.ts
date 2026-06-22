@@ -61,7 +61,7 @@ export async function selectStartProject(file: File, handle: FileSystemFileHandl
         startProjectFile.value = file;
         startProjectFileHandle.value = handle;
         startProjectData.value = project;
-        showSnackbar('success', '既存プロジェクトを選択しました。音声と組み合わせて開始できます。');
+        showSnackbar('success', '既存プロジェクトを選択しました。エディタを開始できます。');
     } catch (error) {
         console.error('Failed to parse project file:', error);
         showSnackbar('error', 'プロジェクトファイルの読み込みに失敗しました。ファイル形式を確認してください。');
@@ -190,7 +190,7 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
     }
     selectedRegionId.value = null;
     isProjectDirty.value = false;
-    showSnackbar('success', 'エディタを開始しました。プロジェクト保存と出力は右上のボタンから実行できます。');
+    showSnackbar('success', 'エディタを開始しました。プロジェクト保存と音声書き出しは右上のボタンから実行できます。');
 }
 
 

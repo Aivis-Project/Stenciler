@@ -6,7 +6,6 @@ import {
     activeKeyRegions,
     durationSec,
     isEditorReady,
-    isExportDialogOpen,
     isPreprocessDialogOpen,
     isReturnStartDialogOpen,
     isShortcutDialogOpen,
@@ -18,19 +17,19 @@ import { redo, undo } from '~/utils/history';
 import { pausePlayback, seek, seekToProjectEnd, seekToProjectStart, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
 import { beginPushToTalk, deleteSelectedRegion, endPushToTalk } from '~/utils/regions';
-import { setTimelineZoom } from '~/utils/timelineZoom';
+import { setTimelineZoom } from '~/utils/timeline-zoom';
 
 
 /**
  * グローバルなキーボードショートカットを登録する。
  *
  * - Space: 再生 / 停止 (DAW 流: 停止すると再生開始位置に戻る)
- * - Ctrl/Cmd + Space: 一時停止 (シーク位置はそのまま)
- * - Ctrl/Cmd + Z / Shift + Z: Undo / Redo
- * - Ctrl/Cmd + S: 保存
- * - Delete / (Ctrl/Cmd +) Backspace: 選択中リージョンを削除
+ * - Ctrl/Cmd + Space: 一時停止 (シーク位置はそのまま。Mac では Spotlight 占有のため Ctrl/Cmd 併記)
+ * - Mod + Z / Shift + Z: Undo / Redo (Mod = Cmd on Mac, Ctrl on Windows)
+ * - Mod + S: 保存
+ * - Delete / (Mod +) Backspace: 選択中リージョンを削除
  * - 矢印 ← / →: 長押しで連続シーク (細かく位置を合わせやすい)
- *   + Ctrl/Cmd: 1秒、+ Shift: 10秒、+ Alt/Option: 30秒
+ *   + Mod: 1秒、+ Shift: 10秒、+ Alt/Option: 30秒 (表示ラベルは shortcut-label.ts)
  * - +/-: 水平方向ズーム
  * - 数字キー 1-9: 対応話者の選択範囲を生成 (押下中は playhead に追従して伸縮 / 離した時に確定)
  *
@@ -93,7 +92,6 @@ export function useEditorShortcuts(): void {
         const isAnyModalOpen = (): boolean => (
             isSpeakerDialogOpen.value === true
             || isPreprocessDialogOpen.value === true
-            || isExportDialogOpen.value === true
             || isReturnStartDialogOpen.value === true
             || isShortcutDialogOpen.value === true
         );

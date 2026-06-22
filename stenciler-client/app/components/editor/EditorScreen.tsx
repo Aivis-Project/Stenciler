@@ -15,7 +15,7 @@ import {
     trackHeight,
     viewportWidth,
 } from '~/stores/editor';
-import { setTimelineZoom } from '~/utils/timelineZoom';
+import { setTimelineZoom } from '~/utils/timeline-zoom';
 
 import EditorHeader from './EditorHeader';
 import FloatingZoom from './FloatingZoom';

@@ -2,7 +2,6 @@ import { Icon } from '@iconify-icon/react';
 import { useEffect } from 'react';
 
 import EditorScreen from '~/components/editor/EditorScreen';
-import ExportDialog from '~/components/editor/ExportDialog';
 import ReturnStartDialog from '~/components/editor/ReturnStartDialog';
 import ShortcutDialog from '~/components/editor/ShortcutDialog';
 import SpeakerDefinitionDialog from '~/components/SpeakerDefinitionDialog';
@@ -82,7 +81,6 @@ export default function Index() {
                 onSpeakersChange={(nextSpeakers) => { editingSpeakers.value = nextSpeakers; }}
                 onApply={applySpeakerEdits}
             />
-            <ExportDialog />
             <ReturnStartDialog />
             <ShortcutDialog />
         </main>

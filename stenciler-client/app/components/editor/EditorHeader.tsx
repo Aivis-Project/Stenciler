@@ -1,4 +1,4 @@
-import { Button, Slider, Switch, Tooltip } from '@heroui/react';
+import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Slider, Switch, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 
 import {
@@ -10,7 +10,7 @@ import {
     durationSec,
     editingSpeakers,
     isEditorReady,
-    isExportDialogOpen,
+    isExporting,
     isPaused,
     isPlaying,
     isReturnStartDialogOpen,
@@ -24,19 +24,22 @@ import {
     playbackRate,
     playheadSec,
 } from '~/stores/editor';
+import { exportConcatenatedZip, exportSegmentZip } from '~/utils/export';
 import { formatTime } from '~/utils/format';
 import { redo, undo } from '~/utils/history';
 import { pausePlayback, seekToProjectEnd, seekToProjectStart, setPlaybackRate, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
+import { formatPauseShortcut, formatShortcut, getModKeyLabel } from '~/utils/shortcut-label';
 
 
 /**
  * エディタ上部のヘッダー。
- * DAW 流のレイアウト: 左=Undo/Redo, 中央=再生コントロール, 右=保存/出力/戻る/話者設定
+ * DAW 流のレイアウト: 左=Undo/Redo, 中央=再生コントロール, 右=保存/音声書き出し/戻る/話者設定
  */
 /** @useSignals */
 export default function EditorHeader() {
     const { show: showSnackbar } = useSnackbar();
+    const modKey = getModKeyLabel();
 
     const openSpeakerDialog = () => {
         editingSpeakers.value = orderedSpeakers.value.map((speaker) => ({ ...speaker }));
@@ -63,12 +66,12 @@ export default function EditorHeader() {
                     startContent={<Icon icon="solar:restart-bold" width={18} />}
                     onPress={onReturnStart}
                 >開始画面へ戻る</Button>
-                <Tooltip content="元に戻す (Ctrl/Cmd+Z)">
+                <Tooltip content={`元に戻す (${formatShortcut(modKey, 'Z')})`}>
                     <Button isIconOnly variant="flat" isDisabled={canUndo === false} aria-label="元に戻す" onPress={undo}>
                         <Icon icon="solar:undo-left-bold" width={20} />
                     </Button>
                 </Tooltip>
-                <Tooltip content="やり直し (Ctrl/Cmd+Shift+Z)">
+                <Tooltip content={`やり直し (${formatShortcut(modKey, 'Shift', 'Z')})`}>
                     <Button isIconOnly variant="flat" isDisabled={canRedo === false} aria-label="やり直し" onPress={redo}>
                         <Icon icon="solar:undo-right-bold" width={20} />
                     </Button>
@@ -78,7 +81,7 @@ export default function EditorHeader() {
             {/* ***** 中央ブロック: 再生コントロール + 時刻 + スナップ ***** */}
             <div className="mx-auto flex items-center gap-3">
                 <div className="flex items-center gap-1.5">
-                    <Tooltip content="プロジェクト先頭へ移動 (Ctrl/Cmd+Shift+←)">
+                    <Tooltip content={`プロジェクト先頭へ移動 (${formatShortcut(modKey, 'Shift', '←')})`}>
                         <Button
                             isIconOnly
                             variant="flat"
@@ -88,7 +91,7 @@ export default function EditorHeader() {
                             <Icon icon="solar:skip-previous-bold" width={20} />
                         </Button>
                     </Tooltip>
-                    <Tooltip content="プロジェクト末尾へ移動 (Ctrl/Cmd+Shift+→)">
+                    <Tooltip content={`プロジェクト末尾へ移動 (${formatShortcut(modKey, 'Shift', '→')})`}>
                         <Button
                             isIconOnly
                             variant="flat"
@@ -108,7 +111,7 @@ export default function EditorHeader() {
                             <Icon icon={isPlaying.value === true ? 'solar:stop-bold' : 'solar:play-bold'} width={22} />
                         </Button>
                     </Tooltip>
-                    <Tooltip content="一時停止 (Ctrl/Cmd+Space)">
+                    <Tooltip content={`一時停止 (${formatPauseShortcut()})`}>
                         <Button
                             isIconOnly
                             variant="flat"
@@ -159,24 +162,52 @@ export default function EditorHeader() {
                 </div>
             </div>
 
-            {/* ***** 右ブロック: 戻る・保存・出力・話者設定 ***** */}
+            {/* ***** 右ブロック: 保存・音声書き出し・話者設定 ***** */}
             <div className="flex items-center gap-2">
-                <Button
-                    color="primary"
-                    isLoading={isSaving.value}
-                    startContent={isSaving.value === true ? undefined : <Icon icon="solar:diskette-bold" width={18} />}
-                    onPress={() => void saveProject(showSnackbar)}
-                >保存</Button>
-                <Button
-                    variant="flat"
-                    startContent={<Icon icon="solar:export-bold" width={18} />}
-                    onPress={() => { isExportDialogOpen.value = true; }}
-                >出力</Button>
-                <Button
-                    variant="flat"
-                    startContent={<Icon icon="solar:users-group-rounded-bold" width={18} />}
-                    onPress={openSpeakerDialog}
-                >話者設定</Button>
+                <Tooltip content={`プロジェクトを保存 (${formatShortcut(modKey, 'S')})`}>
+                    <Button
+                        color="primary"
+                        isLoading={isSaving.value}
+                        startContent={isSaving.value === true ? undefined : <Icon icon="solar:diskette-bold" width={18} />}
+                        onPress={() => void saveProject(showSnackbar)}
+                    >保存</Button>
+                </Tooltip>
+                <Tooltip content="話者ごとに切り出した FLAC 音声を ZIP でまとめて書き出す">
+                    <div>
+                        <Dropdown placement="bottom-end">
+                            <DropdownTrigger>
+                                <Button
+                                    variant="flat"
+                                    isLoading={isExporting.value}
+                                    isDisabled={isExporting.value}
+                                    startContent={isExporting.value === true ? undefined : <Icon icon="solar:export-bold" width={18} />}
+                                    endContent={isExporting.value === true ? undefined : <Icon icon="solar:alt-arrow-down-bold" width={16} />}
+                                >音声書き出し</Button>
+                            </DropdownTrigger>
+                            <DropdownMenu aria-label="音声書き出し">
+                                <DropdownItem
+                                    key="segments"
+                                    description="各選択区間を個別ファイルとして ZIP にまとめる"
+                                    startContent={<Icon icon="solar:zip-file-bold" width={18} />}
+                                    onPress={() => void exportSegmentZip(showSnackbar)}
+                                >区間ごとに分割して書き出す</DropdownItem>
+                                <DropdownItem
+                                    key="concatenated"
+                                    description="各話者の全区間を無音でつないで1ファイルにする"
+                                    startContent={<Icon icon="solar:archive-bold" width={18} />}
+                                    onPress={() => void exportConcatenatedZip(showSnackbar)}
+                                >話者ごとに連結して書き出す</DropdownItem>
+                            </DropdownMenu>
+                        </Dropdown>
+                    </div>
+                </Tooltip>
+                <Tooltip content="話者の追加・削除・並び替え">
+                    <Button
+                        variant="flat"
+                        startContent={<Icon icon="solar:users-group-rounded-bold" width={18} />}
+                        onPress={openSpeakerDialog}
+                    >話者設定</Button>
+                </Tooltip>
                 <Tooltip content="ショートカット一覧">
                     <Button
                         isIconOnly

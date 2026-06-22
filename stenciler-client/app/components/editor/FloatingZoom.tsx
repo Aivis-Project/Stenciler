@@ -7,7 +7,7 @@ import {
     MIN_TRACK_HEIGHT,
 } from '~/constants';
 import { pixelsPerSecond, trackHeight } from '~/stores/editor';
-import { setTimelineZoom } from '~/utils/timelineZoom';
+import { setTimelineZoom } from '~/utils/timeline-zoom';
 
 
 /**

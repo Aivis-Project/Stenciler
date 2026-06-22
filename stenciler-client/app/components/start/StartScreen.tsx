@@ -128,7 +128,7 @@ export default function StartScreen() {
                     </div>
                     <p className="mt-4 max-w-3xl text-sm leading-6 text-app-light">
                         ここでは編集前の準備を行います。前処理していない音声は先に前処理を行ってください。<br/>
-                        前処理を終えたら、前処理済み音声と既存プロジェクト、または新規プロジェクトを選んでから開始してください。
+                        前処理を終えたら、前処理済みの音声ファイルと、既存プロジェクトファイルまたは新規プロジェクトを選択します。
                     </p>
                 </div>
 
@@ -157,8 +157,8 @@ export default function StartScreen() {
                             <div>
                                 <h2 className="font-bold">音声とプロジェクトを選択</h2>
                                 <p className="mt-2 text-sm leading-6 text-app-light">
-                                    音声とプロジェクト開始方法をそろえると、エディタを開始できます。<br/>
-                                    ファイルはこの枠内へまとめてドロップしても選択できます。
+                                    前処理済み音声とプロジェクトを選択すると、エディタを開始できます。<br/>
+                                    ファイルはこの枠内へまとめてドラッグ&ドロップして選択できます。
                                 </p>
                             </div>
                         </div>
@@ -175,7 +175,7 @@ export default function StartScreen() {
                                         <div className={[
                                             'truncate text-xs',
                                             startAudioFile.value === null ? 'text-app-placeholder' : 'text-app-primary',
-                                        ].join(' ')}>{startAudioFile.value?.name ?? '未選択'}</div>
+                                        ].join(' ')}>{startAudioFile.value?.name ?? '.flac が選択されていません'}</div>
                                     </div>
                                     {startAudioFile.value !== null && <Icon icon="solar:check-circle-bold" width={20} className="shrink-0 text-app-primary" />}
                                     <Button
@@ -217,7 +217,7 @@ export default function StartScreen() {
                                     <div className={[
                                         'mt-2 truncate text-xs',
                                         startProjectMode.value === 'existing' ? 'text-app-primary' : 'text-app-placeholder',
-                                    ].join(' ')}>{startProjectFile.value?.name ?? 'JSON 未選択'}</div>
+                                    ].join(' ')}>{startProjectFile.value?.name ?? '.stenciler.json が選択されていません'}</div>
                                 </button>
                                 <button
                                     type="button"
@@ -232,7 +232,7 @@ export default function StartScreen() {
                                         新規プロジェクトで開始
                                         {startProjectMode.value === 'new' && <Icon icon="solar:check-circle-bold" width={18} className="ml-auto text-app-primary" />}
                                     </div>
-                                    <div className="mt-2 text-xs text-app-placeholder">選択した音声に対して新しいマスクを作成します</div>
+                                    <div className="mt-2 text-xs text-app-placeholder">選択した音声に対して新しいプロジェクトファイルを作成します</div>
                                 </button>
                             </div>
                         </div>
