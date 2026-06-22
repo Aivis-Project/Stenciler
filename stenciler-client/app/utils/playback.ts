@@ -21,6 +21,7 @@ import {
     vadSegments,
     viewportWidth,
 } from '~/stores/editor';
+import { extendActivePttRegions } from '~/utils/regions';
 
 
 /** SoundTouch の AudioWorkletNode (SSR では import せず、再生開始時だけ動的ロードする) */
@@ -391,6 +392,7 @@ export function seek(second: number, options?: SeekOptions): void {
     if (isPlaying.value === true) {
         void startPlayback(nextSecond);
     }
+    extendActivePttRegions(nextSecond);
     if (options?.shouldFlipPage === true) {
         syncScrollToPlayheadAfterSeek();
     }

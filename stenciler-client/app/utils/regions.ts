@@ -2,7 +2,6 @@ import { REGION_MIN_LENGTH_SEC } from '~/constants';
 import {
     activeKeyRegions,
     durationSec,
-    isPlaying,
     orderedSpeakers,
     playheadSec,
     regions,
@@ -159,12 +158,12 @@ export function finalizeRegionOverlap(regionId: string): void {
 
 /**
  * Push-to-talk: 数字キー押下開始時の処理。
- * 再生中のみ動作する (停止中に押しても無視)。同一話者の重複は新規優先で除外する
+ * 再生中・停止中どちらでも動作する。同一話者の重複は新規優先で除外する
  */
 export function beginPushToTalk(key: string): void {
     const index = Number(key) - 1;
     const speaker = orderedSpeakers.value[index];
-    if (speaker === undefined || isPlaying.value === false) {
+    if (speaker === undefined) {
         return;
     }
     if (activeKeyRegions.value[key] !== undefined) {
@@ -200,23 +199,26 @@ export function endPushToTalk(key: string): void {
         return;
     }
 
-    const endSec = Math.max(active.startSec, playheadSec.value);
-    const finalEndSec = Number(snapSecond(endSec).toFixed(3));
+    const anchorSec = active.startSec;
+    const rawStart = Math.min(anchorSec, playheadSec.value);
+    const rawEnd = Math.max(anchorSec, playheadSec.value);
+    const finalStartSec = Number(snapSecond(rawStart).toFixed(3));
+    const finalEndSec = Number(snapSecond(rawEnd).toFixed(3));
     regions.value = regions.value
         .map((region) => (
             region.id === active.regionId
-                ? { ...region, endSec: finalEndSec }
+                ? { ...region, startSec: finalStartSec, endSec: finalEndSec }
                 : region
         ))
         .filter((region) => {
-            // push-to-talk は再生中に終端が伸びるため、確定後に同一話者の重複をまとめて取り除く
+            // push-to-talk 確定後に同一話者の重複をまとめて取り除く
             if (region.endSec - region.startSec < REGION_MIN_LENGTH_SEC) {
                 return false;
             }
             if (region.id === active.regionId || region.speakerId !== active.speakerId) {
                 return true;
             }
-            return region.endSec <= active.startSec || region.startSec >= finalEndSec;
+            return region.endSec <= finalStartSec || region.startSec >= finalEndSec;
         });
 
     const nextActive = { ...activeKeyRegions.value };
@@ -226,16 +228,28 @@ export function endPushToTalk(key: string): void {
 
 
 /**
- * PTT のリージョン終端を再生中に伸ばす。
- * 再生 tick から呼ばれ、UI のリアルタイム更新用
+ * PTT 中のリージョン範囲を playhead 位置に追従して伸縮する。
+ * 押下開始位置 (anchor) より手前へ playhead が戻った場合は、範囲を反転して anchor を終端側に置く
+ *
+ * @param toSec 現在の playhead 秒
  */
 export function extendActivePttRegions(toSec: number): void {
     const active = activeKeyRegions.value;
     if (Object.keys(active).length === 0) {
         return;
     }
-    const activeIds = new Set(Object.values(active).map((entry: ActiveKeyRegion) => entry.regionId));
-    regions.value = regions.value.map((region) => (
-        activeIds.has(region.id) ? { ...region, endSec: toSec } : region
-    ));
+    const anchorByRegionId = new Map(
+        Object.values(active).map((entry: ActiveKeyRegion) => [entry.regionId, entry.startSec]),
+    );
+    regions.value = regions.value.map((region) => {
+        const anchorSec = anchorByRegionId.get(region.id);
+        if (anchorSec === undefined) {
+            return region;
+        }
+        return {
+            ...region,
+            startSec: Math.min(anchorSec, toSec),
+            endSec: Math.max(anchorSec, toSec),
+        };
+    });
 }

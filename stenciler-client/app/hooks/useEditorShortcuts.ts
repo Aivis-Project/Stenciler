@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
 
+import { ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC, ARROW_TAP_SEEK_PX } from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     activeKeyRegions,
+    durationSec,
     isEditorReady,
     isExportDialogOpen,
     isPreprocessDialogOpen,
@@ -27,10 +29,10 @@ import { setTimelineZoom } from '~/utils/timelineZoom';
  * - Ctrl/Cmd + Z / Shift + Z: Undo / Redo
  * - Ctrl/Cmd + S: 保存
  * - Delete / (Ctrl/Cmd +) Backspace: 選択中リージョンを削除
- * - 矢印 ← / →: 1秒シーク
- *   + Ctrl/Cmd: 5秒、+ Shift: 10秒、+ Alt/Option: 30秒
+ * - 矢印 ← / →: 長押しで連続シーク (細かく位置を合わせやすい)
+ *   + Ctrl/Cmd: 1秒、+ Shift: 10秒、+ Alt/Option: 30秒
  * - +/-: 水平方向ズーム
- * - 数字キー 1-9: Push-to-talk 開始 (押下中) / 終了 (離した時)
+ * - 数字キー 1-9: 対応話者の選択範囲を生成 (押下中は playhead に追従して伸縮 / 離した時に確定)
  *
  * 設計意図:
  *  - モーダル表示中は背景のショートカットを無効。
@@ -42,6 +44,52 @@ export function useEditorShortcuts(): void {
     const { show: showSnackbar } = useSnackbar();
 
     useEffect(() => {
+        /** 左右矢印キー長押し用の連続シーク状態 */
+        const arrowHoldState = {
+            direction: 0 as -1 | 0 | 1,
+            frameId: 0,
+            lastTimestamp: 0,
+            isLeftHeld: false,
+            isRightHeld: false,
+        };
+
+        const stopArrowHoldSeek = (): void => {
+            if (arrowHoldState.frameId !== 0) {
+                cancelAnimationFrame(arrowHoldState.frameId);
+            }
+            arrowHoldState.direction = 0;
+            arrowHoldState.frameId = 0;
+            arrowHoldState.lastTimestamp = 0;
+        };
+
+        const syncArrowHoldDirection = (): void => {
+            if (arrowHoldState.isLeftHeld === true && arrowHoldState.isRightHeld === false) {
+                arrowHoldState.direction = -1;
+            } else if (arrowHoldState.isRightHeld === true && arrowHoldState.isLeftHeld === false) {
+                arrowHoldState.direction = 1;
+            } else {
+                stopArrowHoldSeek();
+                return;
+            }
+            if (arrowHoldState.frameId === 0) {
+                arrowHoldState.lastTimestamp = performance.now();
+                const tick = (timestamp: number): void => {
+                    if (arrowHoldState.direction === 0) {
+                        return;
+                    }
+                    const deltaSec = (timestamp - arrowHoldState.lastTimestamp) / 1000;
+                    arrowHoldState.lastTimestamp = timestamp;
+                    const nextSec = Math.min(
+                        durationSec.value,
+                        Math.max(0, playheadSec.value + arrowHoldState.direction * ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC * deltaSec),
+                    );
+                    seek(nextSec, { shouldFlipPage: true });
+                    arrowHoldState.frameId = requestAnimationFrame(tick);
+                };
+                arrowHoldState.frameId = requestAnimationFrame(tick);
+            }
+        };
+
         const isAnyModalOpen = (): boolean => (
             isSpeakerDialogOpen.value === true
             || isPreprocessDialogOpen.value === true
@@ -142,11 +190,12 @@ export function useEditorShortcuts(): void {
                 return;
             }
 
-            // ***** 矢印キーシーク (修飾キーで秒数が変わる) *****
+            // ***** 矢印キーシーク *****
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
                 // Ctrl/Cmd + Shift + 左右: プロジェクト先頭 / 末尾へ移動
                 if (isMeta === true && event.shiftKey === true) {
+                    stopArrowHoldSeek();
                     if (event.key === 'ArrowLeft') {
                         seekToProjectStart();
                     } else {
@@ -155,9 +204,28 @@ export function useEditorShortcuts(): void {
                     return;
                 }
                 const direction = event.key === 'ArrowRight' ? 1 : -1;
-                // Alt/Option が最大幅 (30秒) なので最初に判定
-                const stepSec = event.altKey === true ? 30 : event.shiftKey === true ? 10 : isMeta === true ? 5 : 1;
-                seekRelative(direction * stepSec);
+                // 修飾キー付きは従来どおり離散的に秒数ジャンプ
+                if (event.altKey === true || event.shiftKey === true || isMeta === true) {
+                    stopArrowHoldSeek();
+                    const stepSec = event.altKey === true ? 30 : event.shiftKey === true ? 10 : 1;
+                    seekRelative(direction * stepSec);
+                    return;
+                }
+                // 修飾なし: 短押しは px 単位の微調整、長押しは連続シーク (OS リピートは使わない)
+                if (event.repeat === true) {
+                    return;
+                }
+                const tapSec = ARROW_TAP_SEEK_PX / pixelsPerSecond.value;
+                seek(
+                    Math.min(durationSec.value, Math.max(0, playheadSec.value + direction * tapSec)),
+                    { shouldFlipPage: true },
+                );
+                if (event.key === 'ArrowLeft') {
+                    arrowHoldState.isLeftHeld = true;
+                } else {
+                    arrowHoldState.isRightHeld = true;
+                }
+                syncArrowHoldDirection();
                 return;
             }
 
@@ -184,6 +252,15 @@ export function useEditorShortcuts(): void {
         };
 
         const onKeyUp = (event: KeyboardEvent) => {
+            if (event.key === 'ArrowLeft') {
+                arrowHoldState.isLeftHeld = false;
+                syncArrowHoldDirection();
+            }
+            if (event.key === 'ArrowRight') {
+                arrowHoldState.isRightHeld = false;
+                syncArrowHoldDirection();
+            }
+
             // 一部 UI ライブラリは keyup 側でも Space をボタン操作に使うため、keydown と同様に遮断する
             if (event.code === 'Space' && isAnyModalOpen() === false && isEditorReady.value === true) {
                 if (isTextEntryTarget(event.target) === false) {
@@ -210,9 +287,12 @@ export function useEditorShortcuts(): void {
 
         window.addEventListener('keydown', onKeyDown, { capture: true });
         window.addEventListener('keyup', onKeyUp, { capture: true });
+        window.addEventListener('blur', stopArrowHoldSeek);
         return () => {
+            stopArrowHoldSeek();
             window.removeEventListener('keydown', onKeyDown, { capture: true });
             window.removeEventListener('keyup', onKeyUp, { capture: true });
+            window.removeEventListener('blur', stopArrowHoldSeek);
         };
     }, [showSnackbar]);
 }

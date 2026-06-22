@@ -1,9 +1,9 @@
 import { SNAP_MIN_THRESHOLD_SEC } from '~/constants';
-import { isSnapEnabled, pixelsPerSecond, regions, vadSegments } from '~/stores/editor';
+import { isSnapEnabled, pixelsPerSecond, playbackStartSec, playheadSec, regions, vadSegments } from '~/stores/editor';
 
 
 /**
- * VAD 区間と既存リージョン端のうち、与えられた秒数に最も近い吸着点を返す。
+ * VAD 区間・既存リージョン端・現在のシーク位置のうち、与えられた秒数に最も近い吸着点を返す。
  * スナップ無効・候補なし、または閾値超なら入力をそのまま返す。
  *
  * 設計意図: ズーム倍率が高いほど人間の指の精度に対する許容も狭くなるので、
@@ -17,7 +17,11 @@ export function snapSecond(second: number, ignoreRegionId: string | null = null)
         return second;
     }
 
-    const snapCandidates: number[] = [];
+    const snapCandidates: number[] = [playheadSec.value];
+    // 停止中の編集カーソル (灰色) が playhead と別位置のときも吸着候補に含める
+    if (Math.abs(playbackStartSec.value - playheadSec.value) > 0.001) {
+        snapCandidates.push(playbackStartSec.value);
+    }
     for (const segment of vadSegments.value) {
         snapCandidates.push(segment.startSec, segment.endSec);
     }

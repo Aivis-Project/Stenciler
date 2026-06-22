@@ -38,8 +38,8 @@ function buildGroups(isMac: boolean): ShortcutGroup[] {
         {
             title: 'シーク',
             rows: [
-                { keys: ['←', '→'], description: '1秒シーク' },
-                { keys: [`${ctrl}`, '←', '→'], description: '5秒シーク' },
+                { keys: ['←', '→'], description: '長押しで連続シーク (細かく位置を合わせやすい)' },
+                { keys: [`${ctrl}`, '←', '→'], description: '1秒シーク' },
                 { keys: ['Shift', '←', '→'], description: '10秒シーク' },
                 { keys: [`${alt}`, '←', '→'], description: '30秒シーク' },
                 { keys: [`${ctrl}`, 'Shift', '←'], description: 'プロジェクト先頭へ移動' },
@@ -49,7 +49,7 @@ function buildGroups(isMac: boolean): ShortcutGroup[] {
         {
             title: '選択範囲の操作',
             rows: [
-                { keys: ['1', '2', '3', '…'], description: '再生中に対応する話者へ Push-to-talk (押下中だけ選択範囲を生成)' },
+                { keys: ['1', '2', '3', '…'], description: '対応する話者の選択範囲を生成 (押下中は playhead に追従 / 離した時に確定。再生中・停止中どちらでも可)' },
                 { keys: [del], description: '選択中の範囲を削除' },
                 { keys: [`${ctrl}`, 'Backspace'], description: '選択中の範囲を削除 (Mac で Del キーがないとき)' },
                 { keys: ['右クリック'], description: '選択範囲に対するメニューを表示' },

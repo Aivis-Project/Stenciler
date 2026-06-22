@@ -65,6 +65,12 @@ export const SNAP_MIN_THRESHOLD_SEC = 0.03;
 /** ページめくり後に playhead を置く、可視タイムライン左端からの距離 (可視幅に対する比率) */
 export const SCROLL_PAGE_START_OFFSET_RATIO = 0.1;
 
+/** 左右矢印キーを短く押したときの移動量 (タイムライン上の px 換算)。ズームに応じて秒数に変換する */
+export const ARROW_TAP_SEEK_PX = 4;
+
+/** 左右矢印キー長押し時の連続シーク速度 (秒 / 秒) */
+export const ARROW_HOLD_SEEK_SPEED_SEC_PER_SEC = 0.35;
+
 /** 通常 Snackbar の自動非表示までの秒数 */
 export const DEFAULT_SNACKBAR_TIMEOUT_SEC = 5;
 

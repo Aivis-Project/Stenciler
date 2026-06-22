@@ -9,10 +9,9 @@ import {
     playbackRate,
     playbackStartedAt,
     playheadSec,
-    regions,
 } from '~/stores/editor';
 import { syncScrollToPlayheadDuringPlayback } from '~/utils/playback';
-import { endPushToTalk } from '~/utils/regions';
+import { endPushToTalk, extendActivePttRegions } from '~/utils/regions';
 
 
 /**
@@ -37,18 +36,12 @@ export function usePlaybackTick(): void {
 
                     syncScrollToPlayheadDuringPlayback();
 
-                    // ***** PTT 中のリージョン終端を再生位置に追従して伸ばす *****
-                    const active = activeKeyRegions.value;
-                    const activeEntries = Object.entries(active);
-                    if (activeEntries.length > 0) {
-                        const activeIds = new Set(activeEntries.map(([, entry]) => entry.regionId));
-                        regions.value = regions.value.map((region) => (
-                            activeIds.has(region.id) ? { ...region, endSec: nextSec } : region
-                        ));
-                        if (nextSec >= durationSec.value) {
-                            for (const [key] of activeEntries) {
-                                endPushToTalk(key);
-                            }
+                    // ***** PTT 中のリージョン範囲を再生位置に追従して伸縮する *****
+                    extendActivePttRegions(nextSec);
+                    const activeEntries = Object.entries(activeKeyRegions.value);
+                    if (activeEntries.length > 0 && nextSec >= durationSec.value) {
+                        for (const [key] of activeEntries) {
+                            endPushToTalk(key);
                         }
                     }
                 }

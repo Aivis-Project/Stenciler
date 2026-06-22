@@ -59,7 +59,7 @@ export type HistorySnapshot = {
 
 /**
  * Push-to-talk 中の数字キーに対応するアクティブなリージョン情報。
- * キーが押されている間はこのレコードを参照して endSec を更新し続ける。
+ * キーが押されている間はこのレコードの startSec (押下開始位置) を anchor として endSec を更新し続ける
  */
 export type ActiveKeyRegion = {
     speakerId: string;
