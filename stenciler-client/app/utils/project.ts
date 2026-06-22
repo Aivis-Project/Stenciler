@@ -322,18 +322,36 @@ export function createProjectSnapshotFromFile(project: ProjectFile): HistorySnap
         })
         .sort((a, b) => a.order - b.order);
 
+    const fallbackSpeakers = loadedSpeakers.length > 0 ? loadedSpeakers : createDefaultSpeakers();
+    // 話者ごとの有効タグ ID 集合を引いておき、リージョン側の tagId が孤児参照になっていないか検証する
+    // (タグが削除された後にプロジェクトを開いた場合や、外部編集で不整合になった JSON を救済する)
+    const validTagIdsBySpeaker = new Map(
+        fallbackSpeakers.map((speaker) => [speaker.id, new Set(speaker.tags.map((tag) => tag.id))]),
+    );
+
     return {
-        speakers: loadedSpeakers.length > 0 ? loadedSpeakers : createDefaultSpeakers(),
+        speakers: fallbackSpeakers,
         regions: project.regions
             .filter((region) => region.endSec > region.startSec)
-            .map((region) => ({
-                id: createRegionId(),
-                speakerId: region.speakerId,
-                startSec: region.startSec,
-                endSec: region.endSec,
-                // 旧形式は tagId フィールド自体が無いので null として扱う
-                tagId: typeof region.tagId === 'string' ? region.tagId : null,
-            })),
+            .map((region) => {
+                // 旧形式は tagId フィールド自体が無いので null として扱う。
+                // 空文字列も無効値として null に正規化する (isValidSpeakerTag の `id.length > 0` と整合)
+                const rawTagId = typeof region.tagId === 'string' && region.tagId.length > 0
+                    ? region.tagId
+                    : null;
+                // 親話者の有効タグに含まれない孤児 tagId は null に降格して、UI と永続化の両方でゴミを残さない
+                const validTags = validTagIdsBySpeaker.get(region.speakerId);
+                const resolvedTagId = rawTagId !== null && validTags?.has(rawTagId) === true
+                    ? rawTagId
+                    : null;
+                return {
+                    id: createRegionId(),
+                    speakerId: region.speakerId,
+                    startSec: region.startSec,
+                    endSec: region.endSec,
+                    tagId: resolvedTagId,
+                };
+            }),
     };
 }
 

@@ -44,7 +44,15 @@ export default function Index() {
     // ***** 話者設定ダイアログ「反映」処理 *****
     const applySpeakerEdits = () => {
         pushHistory();
-        const nextSpeakers = editingSpeakers.value.map((speaker, order) => ({ ...speaker, order }));
+        const nextSpeakers = editingSpeakers.value.map((speaker, order) => ({
+            ...speaker,
+            order,
+            // 空名タグは「タグを追加」を押した後に何も入力しなかった残骸。
+            // 名前なしのタグは UI で区別できず、書き出しでも識別できないので反映時に切り落とす
+            // (ユーザー意図は「やっぱり追加しない」と解釈)。
+            // これにより当該タグを参照するリージョンも下の orphan 検出で tagId が null に降格する
+            tags: speaker.tags.filter((tag) => tag.name.trim().length > 0),
+        }));
         const nextSpeakerIds = new Set(nextSpeakers.map((speaker) => speaker.id));
         // 話者ごとに有効なタグ ID 集合を作っておき、削除されたタグを参照しているリージョンは tagId を null に戻す
         const validTagIdsBySpeaker = new Map(

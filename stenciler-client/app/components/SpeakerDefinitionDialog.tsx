@@ -25,6 +25,7 @@ import {
     Tooltip,
 } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
+import { useEffect, useState } from 'react';
 
 import Utils from '~/utils';
 import { createTagId } from '~/utils/regions';
@@ -186,6 +187,8 @@ function SortableSpeakerCard({
                                 <input
                                     type="text"
                                     aria-label="タグ名"
+                                    // タグ追加直後にダイアログ側 useEffect から querySelector で参照してフォーカスを当てる
+                                    data-tag-input-id={tag.id}
                                     className={styles['speaker-definition-dialog__tag-input']}
                                     value={tag.name}
                                     placeholder="タグ名"
@@ -237,6 +240,23 @@ export default function SpeakerDefinitionDialog({
         }),
     );
 
+    // 「タグを追加」直後にその名前入力欄へフォーカスを移すための一時記憶。
+    // レンダー反映後に useEffect で querySelector で要素を引いてフォーカスを当て、消費したら null に戻す
+    const [pendingFocusTagId, setPendingFocusTagId] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (pendingFocusTagId === null) {
+            return;
+        }
+        // Modal の中身は document.body 直下 (Portal) に出ているので、root の document から探す
+        const input = document.querySelector(`input[data-tag-input-id="${pendingFocusTagId}"]`);
+        if (input instanceof HTMLInputElement) {
+            input.focus();
+        }
+        // フォーカスを当てたら (見つからなくても) 一度きりの動作として消費する
+        setPendingFocusTagId(null);
+    }, [pendingFocusTagId, speakers]);
+
     const updateSpeakerName = (id: string, name: string): void => {
         onSpeakersChange(speakers.map((speaker) => (
             speaker.id === id ? { ...speaker, name } : speaker
@@ -279,11 +299,14 @@ export default function SpeakerDefinitionDialog({
 
     const addTag = (speakerId: string): void => {
         // タグは話者ごとに独立。追加時は空名のまま生成し、ユーザーが直後に入力する想定
+        const newTagId = createTagId();
         onSpeakersChange(speakers.map((speaker) => (
             speaker.id === speakerId
-                ? { ...speaker, tags: [...speaker.tags, { id: createTagId(), name: '' }] }
+                ? { ...speaker, tags: [...speaker.tags, { id: newTagId, name: '' }] }
                 : speaker
         )));
+        // 名前無しのタグは反映時に切り捨てられるため、追加直後に名前入力欄へフォーカスして即入力を促す
+        setPendingFocusTagId(newTagId);
     };
 
     const updateTagName = (speakerId: string, tagId: string, name: string): void => {

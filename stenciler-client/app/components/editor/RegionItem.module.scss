@@ -177,4 +177,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    /* 矩形が狭く本文が入らないときはアイコンのみ (位置・形状はフルラベルと同じ左上チップ) */
+    &--compact {
+        left: 4px;
+        padding: 1px 4px;
+        max-width: none;
+        gap: 0;
+    }
 }

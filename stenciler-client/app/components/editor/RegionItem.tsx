@@ -62,8 +62,12 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const ownerSpeaker = speakers.value.find((speaker) => speaker.id === region.speakerId);
     const availableTags = ownerSpeaker?.tags ?? [];
     const activeTag = region.tagId === null ? null : availableTags.find((tag) => tag.id === region.tagId) ?? null;
-    // 矩形が短すぎるときはラベルが隣のリージョンに重なって見苦しいので、最低幅を確保できるときだけ表示する
-    const isTagLabelVisible = activeTag !== null && widthPx >= 56;
+    // タグ名まで入る幅があるときだけフルラベル (アイコン + 名前) を出す
+    const REGION_TAG_LABEL_FULL_MIN_WIDTH_PX = 56;
+    const hasActiveTag = activeTag !== null;
+    const isTagLabelFull = hasActiveTag === true && widthPx >= REGION_TAG_LABEL_FULL_MIN_WIDTH_PX;
+    // 矩形が狭くて本文が入らない場合でも、タグ付きであることはアイコンだけで識別できるようにする
+    const isTagLabelCompact = hasActiveTag === true && widthPx < REGION_TAG_LABEL_FULL_MIN_WIDTH_PX;
 
     const cleanupDocumentDrag = () => {
         if (dragCleanupRef.current !== null) {
@@ -230,7 +234,10 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
             <div
                 role="button"
                 tabIndex={0}
-                aria-label={`リージョン ${region.startSec.toFixed(2)}秒 - ${region.endSec.toFixed(2)}秒`}
+                aria-label={[
+                    `リージョン ${region.startSec.toFixed(2)}秒 - ${region.endSec.toFixed(2)}秒`,
+                    activeTag !== null ? `、タグ: ${activeTag.name || '(無名タグ)'}` : '',
+                ].join('')}
                 className={[
                     styles['region'],
                     isSelected === true ? styles['region--selected'] : '',
@@ -264,11 +271,19 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                     onPointerMove={onResizePointerMove}
                     onPointerUp={onResizePointerUp}
                 />
-                {/* タグが付与されている時だけ、矩形左上にアイコン + 名前のチップを出して識別可能にする */}
-                {isTagLabelVisible === true && activeTag !== null && (
-                    <div className={styles['region__tag-label']}>
+                {/* タグ付きリージョンは、幅に応じてフルラベルまたはアイコンのみのコンパクト表示で識別可能にする */}
+                {hasActiveTag === true && activeTag !== null && (
+                    <div
+                        className={[
+                            styles['region__tag-label'],
+                            isTagLabelCompact === true ? styles['region__tag-label--compact'] : '',
+                        ].join(' ')}
+                        title={isTagLabelCompact === true ? (activeTag.name || '(無名タグ)') : undefined}
+                    >
                         <Icon icon="solar:tag-bold" width={11} />
-                        <span>{activeTag.name || '(無名タグ)'}</span>
+                        {isTagLabelFull === true && (
+                            <span>{activeTag.name || '(無名タグ)'}</span>
+                        )}
                     </div>
                 )}
             </div>
