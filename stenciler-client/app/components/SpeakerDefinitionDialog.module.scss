@@ -226,12 +226,43 @@
 .speaker-definition-dialog__tag-chip {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 2px 4px 2px 8px;
+    gap: 2px;
+    padding: 2px 4px 2px 2px;
     border: 1px solid rgb(var(--color-border));
     border-radius: 999px;
     background: rgb(var(--background-normal));
     color: rgb(var(--text-light));
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+
+.speaker-definition-dialog__tag-chip--dragging {
+    border-color: rgb(var(--color-primary));
+    box-shadow: 0 4px 12px rgb(0 0 0 / 30%);
+    opacity: 0.92;
+    z-index: 1;
+}
+
+.speaker-definition-dialog__tag-drag-handle {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    color: rgb(var(--text-placeholder));
+    cursor: grab;
+    touch-action: none;
+    transition: color 0.15s ease, background-color 0.15s ease;
+
+    &:hover {
+        background: rgb(var(--background-light-hover));
+        color: rgb(var(--text-light));
+    }
+
+    &:active {
+        cursor: grabbing;
+    }
 }
 
 .speaker-definition-dialog__tag-input {

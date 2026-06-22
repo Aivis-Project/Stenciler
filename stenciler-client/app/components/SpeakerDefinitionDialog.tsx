@@ -8,6 +8,7 @@ import {
 } from '@dnd-kit/core';
 import {
     arrayMove,
+    rectSortingStrategy,
     SortableContext,
     sortableKeyboardCoordinates,
     useSortable,
@@ -55,6 +56,146 @@ type SpeakerDefinitionDialogProps = {
 };
 
 /**
+ * 話者に紐づくタグ 1 件分の編集チップ。
+ * ドラッグハンドルで同一話者内の並び順を変更できる
+ */
+function SortableTagChip({
+    tag,
+    speakerId,
+    onTagNameChange,
+    onRemoveTag,
+}: {
+    tag: SpeakerTag;
+    speakerId: string;
+    onTagNameChange: (speakerId: string, tagId: string, name: string) => void;
+    onRemoveTag: (speakerId: string, tagId: string) => void;
+}) {
+    const {
+        attributes,
+        listeners,
+        setNodeRef,
+        transform,
+        transition,
+        isDragging,
+    } = useSortable({ id: tag.id });
+
+    const chipStyle = {
+        transform: CSS.Transform.toString(transform),
+        transition,
+    };
+
+    return (
+        <div
+            ref={setNodeRef}
+            style={chipStyle}
+            className={[
+                styles['speaker-definition-dialog__tag-chip'],
+                isDragging === true ? styles['speaker-definition-dialog__tag-chip--dragging'] : '',
+            ].join(' ')}
+        >
+            <Tooltip content="ドラッグして並べ替え" placement="top">
+                <button
+                    type="button"
+                    className={styles['speaker-definition-dialog__tag-drag-handle']}
+                    aria-label={`${tag.name || 'タグ'} の順序を変更`}
+                    {...attributes}
+                    {...listeners}
+                >
+                    <Icon icon="solar:hamburger-menu-bold" width={12} />
+                </button>
+            </Tooltip>
+            <input
+                type="text"
+                aria-label="タグ名"
+                // タグ追加直後にダイアログ側 useEffect から querySelector で参照してフォーカスを当てる
+                data-tag-input-id={tag.id}
+                className={styles['speaker-definition-dialog__tag-input']}
+                value={tag.name}
+                placeholder="タグ名"
+                onChange={(event) => onTagNameChange(speakerId, tag.id, event.target.value)}
+            />
+            <button
+                type="button"
+                aria-label={`${tag.name || 'タグ'} を削除`}
+                className={styles['speaker-definition-dialog__tag-remove']}
+                onClick={() => onRemoveTag(speakerId, tag.id)}
+            >
+                <Icon icon="solar:close-circle-bold" width={14} />
+            </button>
+        </div>
+    );
+}
+
+/**
+ * 1 話者ぶんのタグ一覧。話者カードとは別の DndContext で横並びチップの並べ替えを扱う
+ */
+function SortableTagList({
+    speakerId,
+    tags,
+    onTagNameChange,
+    onRemoveTag,
+    onReorderTags,
+    onAddTag,
+}: {
+    speakerId: string;
+    tags: SpeakerTag[];
+    onTagNameChange: (speakerId: string, tagId: string, name: string) => void;
+    onRemoveTag: (speakerId: string, tagId: string) => void;
+    onReorderTags: (speakerId: string, oldIndex: number, newIndex: number) => void;
+    onAddTag: (speakerId: string) => void;
+}) {
+    const tagSensors = useSensors(
+        useSensor(PointerSensor, {
+            activationConstraint: { distance: 6 },
+        }),
+        useSensor(KeyboardSensor, {
+            coordinateGetter: sortableKeyboardCoordinates,
+        }),
+    );
+
+    const handleTagDragEnd = (event: DragEndEvent): void => {
+        const { active, over } = event;
+        if (over === null || active.id === over.id) {
+            return;
+        }
+
+        const oldIndex = tags.findIndex((tag) => tag.id === active.id);
+        const newIndex = tags.findIndex((tag) => tag.id === over.id);
+        if (oldIndex < 0 || newIndex < 0) {
+            return;
+        }
+
+        onReorderTags(speakerId, oldIndex, newIndex);
+    };
+
+    return (
+        <DndContext sensors={tagSensors} collisionDetection={closestCenter} onDragEnd={handleTagDragEnd}>
+            <SortableContext items={tags.map((tag) => tag.id)} strategy={rectSortingStrategy}>
+                <div className={styles['speaker-definition-dialog__tag-list']}>
+                    {tags.map((tag) => (
+                        <SortableTagChip
+                            key={tag.id}
+                            tag={tag}
+                            speakerId={speakerId}
+                            onTagNameChange={onTagNameChange}
+                            onRemoveTag={onRemoveTag}
+                        />
+                    ))}
+                    <button
+                        type="button"
+                        className={styles['speaker-definition-dialog__tag-add']}
+                        onClick={() => onAddTag(speakerId)}
+                    >
+                        <Icon icon="solar:add-circle-bold" width={14} />
+                        <span>タグを追加</span>
+                    </button>
+                </div>
+            </SortableContext>
+        </DndContext>
+    );
+}
+
+/**
  * 話者オブジェクト1件分の編集カード。
  * ドラッグハンドル・名前・色・タグ・削除を1つのオブジェクト UI としてまとめる
  */
@@ -68,6 +209,7 @@ function SortableSpeakerCard({
     onAddTag,
     onTagNameChange,
     onRemoveTag,
+    onReorderTags,
     canRemove,
 }: {
     speaker: SpeakerDefinitionItem;
@@ -79,6 +221,7 @@ function SortableSpeakerCard({
     onAddTag: (speakerId: string) => void;
     onTagNameChange: (speakerId: string, tagId: string, name: string) => void;
     onRemoveTag: (speakerId: string, tagId: string) => void;
+    onReorderTags: (speakerId: string, oldIndex: number, newIndex: number) => void;
     canRemove: boolean;
 }) {
     const {
@@ -181,38 +324,14 @@ function SortableSpeakerCard({
                             同一話者の中で別ラベルとして残したい区間に付与
                         </span>
                     </div>
-                    <div className={styles['speaker-definition-dialog__tag-list']}>
-                        {speaker.tags.map((tag) => (
-                            <div key={tag.id} className={styles['speaker-definition-dialog__tag-chip']}>
-                                <input
-                                    type="text"
-                                    aria-label="タグ名"
-                                    // タグ追加直後にダイアログ側 useEffect から querySelector で参照してフォーカスを当てる
-                                    data-tag-input-id={tag.id}
-                                    className={styles['speaker-definition-dialog__tag-input']}
-                                    value={tag.name}
-                                    placeholder="タグ名"
-                                    onChange={(event) => onTagNameChange(speaker.id, tag.id, event.target.value)}
-                                />
-                                <button
-                                    type="button"
-                                    aria-label={`${tag.name || 'タグ'} を削除`}
-                                    className={styles['speaker-definition-dialog__tag-remove']}
-                                    onClick={() => onRemoveTag(speaker.id, tag.id)}
-                                >
-                                    <Icon icon="solar:close-circle-bold" width={14} />
-                                </button>
-                            </div>
-                        ))}
-                        <button
-                            type="button"
-                            className={styles['speaker-definition-dialog__tag-add']}
-                            onClick={() => onAddTag(speaker.id)}
-                        >
-                            <Icon icon="solar:add-circle-bold" width={14} />
-                            <span>タグを追加</span>
-                        </button>
-                    </div>
+                    <SortableTagList
+                        speakerId={speaker.id}
+                        tags={speaker.tags}
+                        onTagNameChange={onTagNameChange}
+                        onRemoveTag={onRemoveTag}
+                        onReorderTags={onReorderTags}
+                        onAddTag={onAddTag}
+                    />
                 </div>
             </div>
         </div>
@@ -329,6 +448,14 @@ export default function SpeakerDefinitionDialog({
         )));
     };
 
+    const reorderTags = (speakerId: string, oldIndex: number, newIndex: number): void => {
+        onSpeakersChange(speakers.map((speaker) => (
+            speaker.id === speakerId
+                ? { ...speaker, tags: arrayMove(speaker.tags, oldIndex, newIndex) }
+                : speaker
+        )));
+    };
+
     const handleDragEnd = (event: DragEndEvent): void => {
         const { active, over } = event;
         if (over === null || active.id === over.id) {
@@ -381,6 +508,7 @@ export default function SpeakerDefinitionDialog({
                                                     onAddTag={addTag}
                                                     onTagNameChange={updateTagName}
                                                     onRemoveTag={removeTag}
+                                                    onReorderTags={reorderTags}
                                                     canRemove={speakers.length > 1}
                                                 />
                                             ))}
