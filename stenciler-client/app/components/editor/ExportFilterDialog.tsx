@@ -118,7 +118,6 @@ export default function ExportFilterDialog() {
             size="2xl"
             isOpen={isExportDialogOpen.value}
             onOpenChange={(open) => { isExportDialogOpen.value = open; }}
-            scrollBehavior="inside"
         >
             <ModalContent>
                 <ModalHeader className="flex flex-col gap-1">
@@ -146,7 +145,7 @@ export default function ExportFilterDialog() {
                     </div>
 
                     {/* ***** 話者 × タグ ツリー ***** */}
-                    <div className={styles['export-filter-dialog__section']}>
+                    <div className={`${styles['export-filter-dialog__section']} ${styles['export-filter-dialog__section--target']}`}>
                         <div className={styles['export-filter-dialog__section-title']}>
                             書き出し対象 (話者・タグ)
                         </div>

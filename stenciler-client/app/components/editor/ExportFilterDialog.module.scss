@@ -2,12 +2,21 @@
     display: flex;
     flex-direction: column;
     gap: 18px;
+    min-height: 0;
+    overflow: hidden;
 }
 
 .export-filter-dialog__section {
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+
+// 書き出し対象リストだけが縦方向に伸び、はみ出しは内側スクロールで吸収する
+.export-filter-dialog__section--target {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
 }
 
 .export-filter-dialog__section-title {
@@ -18,8 +27,10 @@
 
 .export-filter-dialog__tree {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: 10px;
+    min-height: 0;
     max-height: min(46vh, 460px);
     overflow-y: auto;
     padding-right: 4px;
