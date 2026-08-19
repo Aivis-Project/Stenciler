@@ -30,6 +30,20 @@ import styles from './ExportFilterDialog.module.scss';
 import type { ExportFilter, ExportMode } from '~/utils/export';
 
 
+/** 書き出しモード Radio のラベル折り返し用 classNames (説明文は選択中モードだけ別枠で表示) */
+const exportModeRadioClassNames = {
+    base: styles['export-filter-dialog__mode-radio'],
+    labelWrapper: styles['export-filter-dialog__mode-radio-label-wrapper'],
+};
+
+/** 選択中の書き出しモードに応じて表示する説明文 */
+const exportModeDescriptions: Record<ExportMode, string> = {
+    segments: '選択した区間ごとにファイルを分割して書き出します。同一話者・同一タグで短い無音だけ隔てて隣接している区間は1つの FLAC ファイルにまとめ、区間間には元の無音の長さを保ちます。',
+    'segments-strict': '選択した区間ごとにファイルを分割して書き出します。短い無音で隣接していても区間をまとめず、1区間につき厳密に1つの FLAC ファイルに切り出します。',
+    concatenated: '話者ごとに1つの FLAC ファイルへ連結します。短い無音で隣接する同一タグの区間は元の間隔を保ち、発話のまとまりどうしの間だけ 1.5 秒の無音を挟みます。',
+};
+
+
 /**
  * 「音声書き出し」前にユーザーに対象話者・タグ・モードを選ばせるダイアログ。
  *
@@ -114,8 +128,15 @@ export default function ExportFilterDialog() {
             size="2xl"
             isOpen={isExportDialogOpen.value}
             onOpenChange={(open) => { isExportDialogOpen.value = open; }}
+            classNames={{
+                base: 'my-2 sm:my-4',
+                wrapper: styles['export-filter-dialog__modal-wrapper'],
+                header: styles['export-filter-dialog__modal-header'],
+                body: styles['export-filter-dialog__modal-body'],
+                footer: styles['export-filter-dialog__modal-footer'],
+            }}
         >
-            <ModalContent>
+            <ModalContent className={styles['export-filter-dialog__modal-content']}>
                 <ModalHeader className="flex flex-col gap-1">
                     <span>音声書き出し</span>
                     <p className="text-sm font-normal text-app-placeholder">
@@ -124,33 +145,28 @@ export default function ExportFilterDialog() {
                 </ModalHeader>
                 <ModalBody className={styles['export-filter-dialog__modal-body']}>
                     {/* ***** 書き出しモード切替 ***** */}
-                    <div className={styles['export-filter-dialog__section']}>
+                    <div className={`${styles['export-filter-dialog__section']} ${styles['export-filter-dialog__section--mode']}`}>
                         <div className={styles['export-filter-dialog__section-title']}>書き出しモード</div>
                         <RadioGroup
                             className={styles['export-filter-dialog__mode-group']}
+                            classNames={{ wrapper: styles['export-filter-dialog__mode-group-wrapper'] }}
                             orientation="vertical"
                             value={mode.value}
                             onValueChange={(value) => { mode.value = value as ExportMode; }}
                         >
-                            <Radio
-                                value="segments"
-                                description="選択した区間ごとにファイルを分割して書き出します。同一話者・同一タグで短い無音だけ隔てて隣接している区間は1つの FLAC ファイルにまとめ、区間間には元の無音の長さを保ちます。"
-                            >
+                            <Radio classNames={exportModeRadioClassNames} value="segments">
                                 区間ごとに分割
                             </Radio>
-                            <Radio
-                                value="segments-strict"
-                                description="選択した区間ごとにファイルを分割して書き出します。短い無音で隣接していても区間をまとめず、1区間につき厳密に1つの FLAC ファイルに切り出します。"
-                            >
+                            <Radio classNames={exportModeRadioClassNames} value="segments-strict">
                                 区間ごとに分割 (厳密)
                             </Radio>
-                            <Radio
-                                value="concatenated"
-                                description="話者ごとに1つの FLAC ファイルへ連結します。短い無音で隣接する同一タグの区間は元の間隔を保ち、発話のまとまりどうしの間だけ 1.5 秒の無音を挟みます。"
-                            >
+                            <Radio classNames={exportModeRadioClassNames} value="concatenated">
                                 話者ごとに連結
                             </Radio>
                         </RadioGroup>
+                        <p className={styles['export-filter-dialog__mode-description']}>
+                            {exportModeDescriptions[mode.value]}
+                        </p>
                     </div>
 
                     {/* ***** 話者 × タグ ツリー ***** */}

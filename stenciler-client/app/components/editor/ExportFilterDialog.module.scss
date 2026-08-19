@@ -1,6 +1,28 @@
-.export-filter-dialog__modal-body {
+// オーバーレイ側のスクロールを止める (ダイアログ本体がスクロールしない前提)
+.export-filter-dialog__modal-wrapper {
+    overflow: hidden;
+}
+
+// ダイアログ枠は viewport 内の固定高さにし、中身は flex で配分する
+.export-filter-dialog__modal-content {
     display: flex;
+    width: 100%;
+    height: min(720px, calc(100dvh - 1.5rem));
+    max-height: min(720px, calc(100dvh - 1.5rem));
     flex-direction: column;
+    overflow: hidden;
+}
+
+.export-filter-dialog__modal-header,
+.export-filter-dialog__modal-footer {
+    flex-shrink: 0;
+}
+
+.export-filter-dialog__modal-body {
+    // 上段 (書き出しモード) は内容高さ固定、下段 (書き出し対象) が残り高さをすべて使う
+    display: grid;
+    grid-template-rows: auto minmax(120px, 1fr);
+    flex: 1 1 0%;
     gap: 18px;
     min-height: 0;
     overflow: hidden;
@@ -10,16 +32,25 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
 }
 
-// 書き出し対象リストだけが縦方向に伸び、はみ出しは内側スクロールで吸収する
+// 書き出しモードは常に全文表示 (スクロールさせない)
+.export-filter-dialog__section--mode {
+    flex-shrink: 0;
+    overflow: hidden;
+}
+
+// 残りの高さを書き出し対象リストが使い、はみ出しは tree 内スクロールで吸収する
 .export-filter-dialog__section--target {
-    flex: 1;
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     overflow: hidden;
 }
 
 .export-filter-dialog__section-title {
+    flex-shrink: 0;
     color: rgb(var(--text-normal));
     font-size: 0.875rem;
     font-weight: 700;
@@ -27,6 +58,34 @@
 
 .export-filter-dialog__mode-group {
     gap: 4px;
+    width: 100%;
+    min-width: 0;
+}
+
+.export-filter-dialog__mode-group-wrapper {
+    width: 100%;
+    min-width: 0;
+}
+
+.export-filter-dialog__mode-radio {
+    align-items: flex-start;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    margin-inline: 0;
+    padding-inline: 0;
+}
+
+.export-filter-dialog__mode-radio-label-wrapper {
+    min-width: 0;
+    flex: 1;
+}
+
+.export-filter-dialog__mode-description {
+    overflow-wrap: break-word;
+    color: rgb(var(--text-placeholder));
+    font-size: 0.75rem;
+    line-height: 1.45;
 }
 
 .export-filter-dialog__tree {
@@ -35,7 +94,6 @@
     flex-direction: column;
     gap: 10px;
     min-height: 0;
-    max-height: min(46vh, 460px);
     overflow-y: auto;
     padding-right: 4px;
 }
