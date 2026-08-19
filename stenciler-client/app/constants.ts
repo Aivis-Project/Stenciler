@@ -72,6 +72,15 @@ export const REGION_EDGE_GRAB_PX = 8;
 /** リージョンの最小長さ (秒)。これより短いと作成・保存しない */
 export const REGION_MIN_LENGTH_SEC = 0.04;
 
+/**
+ * 区間分割 (既定) で、同一話者・同一タグの隣接区間を 1 ファイルにまとめる最大ギャップ (秒)。
+ * この秒数以下の無音区間なら「誤分割された 1 発話」とみなし、区間間に同長の無音を挿入して連結する
+ */
+export const EXPORT_ADJACENT_MERGE_MAX_GAP_SEC = 0.5;
+
+/** 話者ごと連結で、別発話ブロック同士をつなぐときに挿入する無音 (秒) */
+export const EXPORT_CONCATENATED_BETWEEN_UTTERANCE_SILENCE_SEC = 1.5;
+
 /** スナップが効く距離の最小値 (秒)。ズーム拡大時に意図しない吸着を防ぐ下限 */
 export const SNAP_MIN_THRESHOLD_SEC = 0.03;
 

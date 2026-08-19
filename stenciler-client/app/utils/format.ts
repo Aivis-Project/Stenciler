@@ -31,6 +31,51 @@ export function fileStem(filename: string): string {
 
 
 /**
+ * 秒数を書き出しファイル名向けの `0m45.400s` 形式に整形する。
+ * 分は 10 進の整数、秒は分内の位置を小数 3 桁 (ミリ秒精度) で表す
+ *
+ * @param seconds 秒数
+ * @returns 例: `0m45.400s`, `2m05.500s`
+ */
+export function formatExportTimestamp(seconds: number): string {
+    const totalMilliseconds = Math.max(0, Math.round(seconds * 1000));
+    const minutes = Math.floor(totalMilliseconds / 60000);
+    const restMilliseconds = totalMilliseconds - minutes * 60000;
+    const secondsWithFraction = restMilliseconds / 1000;
+    return `${minutes}m${secondsWithFraction.toFixed(3)}s`;
+}
+
+
+/**
+ * 区間の尺を書き出しファイル名向けの `6.910s` 形式に整形する
+ *
+ * @param seconds 秒数
+ * @returns 例: `6.910s`
+ */
+export function formatExportDuration(seconds: number): string {
+    return `${Math.max(0, seconds).toFixed(3)}s`;
+}
+
+
+/**
+ * 区間分割書き出し用の FLAC ファイル名を組み立てる。
+ * 連番は書き出し先フォルダ内の通し番号、時刻は開始・終了・尺をすべて含める
+ *
+ * @param localIndex 話者ごとの 1 始まりの連番 (タグサブフォルダをまたいで共通)
+ * @param startSec 区間開始秒
+ * @param endSec 区間終了秒
+ * @returns 例: `0001_0m45.400s-0m52.310s_6.910s.flac`
+ */
+export function buildSegmentExportFilename(localIndex: number, startSec: number, endSec: number): string {
+    const indexPart = String(localIndex).padStart(4, '0');
+    const startPart = formatExportTimestamp(startSec);
+    const endPart = formatExportTimestamp(endSec);
+    const durationPart = formatExportDuration(endSec - startSec);
+    return `${indexPart}_${startPart}-${endPart}_${durationPart}.flac`;
+}
+
+
+/**
  * Export 用に話者名から安全なファイル名 stem を作る。
  * 記号や空白は `_` に置換し、空文字なら fallback を返す
  */

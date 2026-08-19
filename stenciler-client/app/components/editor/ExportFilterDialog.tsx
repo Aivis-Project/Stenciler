@@ -27,11 +27,7 @@ import {
 
 import styles from './ExportFilterDialog.module.scss';
 
-import type { ExportFilter } from '~/utils/export';
-
-
-/** 書き出しモード: 区間分割 / 連結 */
-type ExportMode = 'segments' | 'concatenated';
+import type { ExportFilter, ExportMode } from '~/utils/export';
 
 
 /**
@@ -104,10 +100,10 @@ export default function ExportFilterDialog() {
             showSnackbar('warning', '書き出し対象に少なくとも 1 つ選択してください。');
             return;
         }
-        if (mode.value === 'segments') {
-            await exportSegmentZip(showSnackbar, filter.value);
-        } else {
+        if (mode.value === 'concatenated') {
             await exportConcatenatedZip(showSnackbar, filter.value);
+        } else {
+            await exportSegmentZip(showSnackbar, filter.value, mode.value);
         }
         // 書き出し成否に関わらずダイアログは閉じる (失敗時のメッセージは Snackbar に出す)
         closeDialog();
@@ -131,14 +127,27 @@ export default function ExportFilterDialog() {
                     <div className={styles['export-filter-dialog__section']}>
                         <div className={styles['export-filter-dialog__section-title']}>書き出しモード</div>
                         <RadioGroup
-                            orientation="horizontal"
+                            className={styles['export-filter-dialog__mode-group']}
+                            orientation="vertical"
                             value={mode.value}
                             onValueChange={(value) => { mode.value = value as ExportMode; }}
                         >
-                            <Radio value="segments" description="各選択区間を個別 FLAC として ZIP に詰める">
+                            <Radio
+                                value="segments"
+                                description="選択した区間ごとにファイルを分割して書き出します。同一話者・同一タグで短い無音だけ隔てて隣接している区間は1つの FLAC ファイルにまとめ、区間間には元の無音の長さを保ちます。"
+                            >
                                 区間ごとに分割
                             </Radio>
-                            <Radio value="concatenated" description="話者ごとに全区間を 1.5 秒無音でつないで 1 ファイルにする">
+                            <Radio
+                                value="segments-strict"
+                                description="選択した区間ごとにファイルを分割して書き出します。短い無音で隣接していても区間をまとめず、1区間につき厳密に1つの FLAC ファイルに切り出します。"
+                            >
+                                区間ごとに分割 (厳密)
+                            </Radio>
+                            <Radio
+                                value="concatenated"
+                                description="話者ごとに1つの FLAC ファイルへ連結します。短い無音で隣接する同一タグの区間は元の間隔を保ち、発話のまとまりどうしの間だけ 1.5 秒の無音を挟みます。"
+                            >
                                 話者ごとに連結
                             </Radio>
                         </RadioGroup>
