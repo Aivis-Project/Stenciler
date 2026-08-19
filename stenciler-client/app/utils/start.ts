@@ -16,7 +16,6 @@ import {
     projectFileName,
     regions,
     scrollLeft,
-    selectedRegionId,
     speakers,
     startAudioFile,
     startAudioFileHandle,
@@ -40,6 +39,7 @@ import {
     readProjectFile,
     resetEditorSettingsToDefaults,
 } from '~/utils/project';
+import { clearRegionSelection } from '~/utils/selection';
 
 import type { FileSystemFileHandleLike } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
@@ -221,7 +221,7 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
         }
         return;
     }
-    selectedRegionId.value = null;
+    clearRegionSelection();
     isProjectDirty.value = false;
     showSnackbar('success', 'エディタを開始しました。プロジェクト保存と音声書き出しは右上のボタンから実行できます。');
 }
@@ -255,7 +255,7 @@ export function returnToStartScreen(): void {
     playbackStartSec.value = 0;
     playbackRate.value = DEFAULT_PLAYBACK_RATE;
     scrollLeft.value = 0;
-    selectedRegionId.value = null;
+    clearRegionSelection();
     projectFileHandle.value = null;
     projectFileName.value = '';
     speakers.value = createDefaultSpeakers();

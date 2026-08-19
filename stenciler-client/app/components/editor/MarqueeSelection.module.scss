@@ -1,0 +1,11 @@
+/* Shift + ドラッグ中だけ表示する矩形選択プレビュー (角丸) */
+
+.marquee-selection {
+    position: absolute;
+    z-index: 25;
+    border-radius: 8px;
+    border: 1.5px dashed rgb(var(--color-highlight) / 85%);
+    background-color: rgb(var(--color-highlight) / 8%);
+    box-shadow: 0 0 0 1px rgb(var(--color-highlight) / 35%);
+    pointer-events: none;
+}

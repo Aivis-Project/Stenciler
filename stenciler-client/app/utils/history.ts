@@ -3,9 +3,9 @@ import {
     historyUndoStack,
     isProjectDirty,
     regions,
-    selectedRegionId,
     speakers,
 } from '~/stores/editor';
+import { clearRegionSelection } from '~/utils/selection';
 
 import type { HistorySnapshot } from '~/types';
 
@@ -29,7 +29,7 @@ export function snapshot(): HistorySnapshot {
 export function restoreSnapshot(snapshot: HistorySnapshot): void {
     speakers.value = snapshot.speakers.map((speaker) => ({ ...speaker }));
     regions.value = snapshot.regions.map((region) => ({ ...region }));
-    selectedRegionId.value = null;
+    clearRegionSelection();
 }
 
 

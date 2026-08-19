@@ -6,17 +6,18 @@ import { REGION_MIN_LENGTH_SEC } from '~/constants';
 import {
     draggingCursor,
     durationSec,
-    isRegionContextMenuOpen,
     pixelsPerSecond,
     regions,
-    selectedRegionId,
+    selectedRegionIds,
     speakers,
 } from '~/stores/editor';
 import { pushHistory, snapshot } from '~/utils/history';
-import { deleteRegion, finalizeRegionOverlap, resolveSpeakerIdFromClientY, setRegionTag } from '~/utils/regions';
+import { finalizeRegionOverlap, resolveSpeakerIdFromClientY } from '~/utils/regions';
+import { selectSingleRegion, toggleRegionInSelection } from '~/utils/selection';
 import { snapSecond } from '~/utils/snapping';
 
 import styles from './RegionItem.module.scss';
+import SelectionContextMenu from './SelectionContextMenu';
 
 import type { HistorySnapshot, Region } from '~/types';
 
@@ -39,7 +40,7 @@ type RegionItemProps = {
  */
 /** @useSignals */
 export default function RegionItem({ region, speakerColor }: RegionItemProps) {
-    const isSelected = selectedRegionId.value === region.id;
+    const isSelected = selectedRegionIds.value.has(region.id);
     // 自動検出のまま (未検収) のリージョンは破線ボーダー + 透過度差で見分けられるようにする
     // trust が 'mid' / 'low' (要確認・拮抗) の場合はさらにボーダー色を警告系にして目立たせる
     const isAutoOrigin = region.origin === 'auto';
@@ -50,7 +51,6 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const dragOriginalStartRef = useRef(0);
     const dragOriginalEndRef = useRef(0);
     const hasMovedRef = useRef(false);
-    const contextMenu = useRef<HTMLDivElement | null>(null);
     const dragCleanupRef = useRef<(() => void) | null>(null);
     // ドラッグ開始時点 (まだ何も変更していない状態) のスナップショット。
     // ライブ更新は履歴を積まずに regions を直接書き換えるため、確定時にこれを Undo 側へ積む
@@ -123,11 +123,20 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         if (event.button !== 0) {
             return;
         }
+        // Shift + クリックは複数選択トグル専用 (ドラッグ移動は開始しない)
+        if (event.shiftKey === true) {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleRegionInSelection(region.id);
+            return;
+        }
         // リージョン操作はトラック側のクリック (新規ドラッグ作成) を抑止する
         event.preventDefault();
         event.stopPropagation();
-        // 選択を先に更新する (右クリックでも同様)
-        selectedRegionId.value = region.id;
+        // 未選択のリージョンをドラッグしたときは単一選択に切り替える
+        if (selectedRegionIds.value.has(region.id) === false) {
+            selectSingleRegion(region.id);
+        }
         isDragging.current = true;
         dragRoleRef.current = role;
         dragStartXRef.current = event.clientX;
@@ -203,35 +212,16 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     // ***** 右クリックメニュー *****
     const closeMenu = () => {
         menuState.value = { ...menuState.value, visible: false };
-        isRegionContextMenuOpen.value = false;
     };
     const openContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
         event.preventDefault();
         event.stopPropagation();
-        selectedRegionId.value = region.id;
-        menuState.value = { visible: true, x: event.clientX, y: event.clientY };
-        isRegionContextMenuOpen.value = true;
-    };
-
-    useEffect(() => {
-        if (menuState.value.visible === false) {
-            return;
+        // 右クリックしたリージョンが未選択なら、その1件だけを選択する
+        if (selectedRegionIds.value.has(region.id) === false) {
+            selectSingleRegion(region.id);
         }
-        // Escape でも閉じる
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                closeMenu();
-            }
-        };
-        window.addEventListener('keydown', onKey);
-        return () => {
-            window.removeEventListener('keydown', onKey);
-            // アンマウント / 表示状態リセット時にも global signal をクリア
-            isRegionContextMenuOpen.value = false;
-        };
-        // closeMenu はクロージャ参照のため依存に入れない
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [menuState, menuState.value.visible]);
+        menuState.value = { visible: true, x: event.clientX, y: event.clientY };
+    };
 
     useEffect(() => {
         return () => {
@@ -269,7 +259,11 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                 }}
                 onClick={(event) => {
                     event.stopPropagation();
-                    selectedRegionId.value = region.id;
+                    // Shift + クリックのトグルは pointerdown 側で処理済み
+                    if (event.shiftKey === true) {
+                        return;
+                    }
+                    selectSingleRegion(region.id);
                 }}
                 onContextMenu={openContextMenu}
             >
@@ -306,121 +300,12 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
 
             {/* ***** 右クリックコンテキストメニュー + クリック貫通防止のバックドロップ ***** */}
             {menuState.value.visible === true && (
-                <>
-                    <div
-                        className={styles['region-context-menu-backdrop']}
-                        role="presentation"
-                        onPointerDown={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            closeMenu();
-                        }}
-                        onMouseDown={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            closeMenu();
-                        }}
-                        onClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            closeMenu();
-                        }}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            closeMenu();
-                        }}
-                        onWheel={(event) => {
-                            // メニュー表示中はホイールも無効化 (背後のスクロールを誘発させない)
-                            event.preventDefault();
-                            event.stopPropagation();
-                        }}
-                    />
-                    <div
-                        ref={contextMenu}
-                        className={styles['region-context-menu']}
-                        style={{ left: menuState.value.x, top: menuState.value.y }}
-                        role="menu"
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onContextMenu={(event) => event.preventDefault()}
-                    >
-                        {/* ***** タグ選択メニュー: 当該話者のタグが定義されているときだけ表示する ***** */}
-                        {availableTags.length > 0 && (
-                            <>
-                                <div className={styles['region-context-menu__separator']}>タグ</div>
-                                <button
-                                    type="button"
-                                    role="menuitemradio"
-                                    aria-checked={region.tagId === null}
-                                    className={[
-                                        styles['region-context-menu__item'],
-                                        region.tagId === null ? styles['region-context-menu__item--active'] : '',
-                                    ].join(' ')}
-                                    onPointerDown={(event) => event.stopPropagation()}
-                                    onMouseDown={(event) => event.stopPropagation()}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        // タグを外して「通常発話」に戻す
-                                        setRegionTag(region.id, null);
-                                        closeMenu();
-                                    }}
-                                >
-                                    <Icon
-                                        icon={region.tagId === null ? 'solar:check-circle-bold' : 'solar:close-circle-line-duotone'}
-                                        width={16}
-                                    />
-                                    タグなし (通常発話)
-                                </button>
-                                {availableTags.map((tag) => {
-                                    const isCurrent = region.tagId === tag.id;
-                                    return (
-                                        <button
-                                            key={tag.id}
-                                            type="button"
-                                            role="menuitemradio"
-                                            aria-checked={isCurrent}
-                                            className={[
-                                                styles['region-context-menu__item'],
-                                                isCurrent === true ? styles['region-context-menu__item--active'] : '',
-                                            ].join(' ')}
-                                            onPointerDown={(event) => event.stopPropagation()}
-                                            onMouseDown={(event) => event.stopPropagation()}
-                                            onClick={(event) => {
-                                                event.stopPropagation();
-                                                // すでに当該タグ付与済みの場合も再確定で OK (Undo で戻せる)
-                                                setRegionTag(region.id, tag.id);
-                                                closeMenu();
-                                            }}
-                                        >
-                                            <Icon
-                                                icon={isCurrent === true ? 'solar:check-circle-bold' : 'solar:tag-bold'}
-                                                width={16}
-                                            />
-                                            {tag.name || '(無名タグ)'}
-                                        </button>
-                                    );
-                                })}
-                                <div className={styles['region-context-menu__separator']} />
-                            </>
-                        )}
-                        <button
-                            type="button"
-                            role="menuitem"
-                            className={`${styles['region-context-menu__item']} ${styles['region-context-menu__item--danger']}`}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onMouseDown={(event) => event.stopPropagation()}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                deleteRegion(region.id);
-                                closeMenu();
-                            }}
-                        >
-                            <Icon icon="solar:trash-bin-trash-bold" width={16} />
-                            この選択範囲を削除 (Del)
-                        </button>
-                    </div>
-                </>
+                <SelectionContextMenu
+                    x={menuState.value.x}
+                    y={menuState.value.y}
+                    anchorRegion={region}
+                    onClose={closeMenu}
+                />
             )}
         </>
     );

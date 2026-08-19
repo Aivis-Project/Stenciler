@@ -19,6 +19,7 @@ import { setTimelineZoom } from '~/utils/timeline-zoom';
 
 import EditorHeader from './EditorHeader';
 import FloatingZoom from './FloatingZoom';
+import MarqueeSelection from './MarqueeSelection';
 import PlayheadOverlay from './PlayheadOverlay';
 import TimelineRuler from './TimelineRuler';
 import TrackRow from './TrackRow';
@@ -110,6 +111,7 @@ export default function EditorScreen() {
                                 waveformElement={<Waveform speakerId={speaker.id} />}
                             />
                         ))}
+                        <MarqueeSelection />
                     </div>
                 </div>
 

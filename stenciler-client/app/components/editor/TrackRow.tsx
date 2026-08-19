@@ -7,11 +7,11 @@ import { useSnackbar } from '~/contexts/snackbar';
 import {
     clusteringSpeakerId,
     inflightRegion,
+    isMarqueeSelecting,
     isPlaying,
     isRegionContextMenuOpen,
     pixelsPerSecond,
     regions,
-    selectedRegionId,
     soloSpeakerIds,
     speakers,
     timelineWidth,
@@ -20,6 +20,7 @@ import {
 import { runClusterForSpeaker } from '~/utils/api';
 import { seek, startPlayback } from '~/utils/playback';
 import { addRegion } from '~/utils/regions';
+import { beginMarqueeSelection, clearRegionSelection } from '~/utils/selection';
 import { snapSecond } from '~/utils/snapping';
 
 import RegionItem from './RegionItem';
@@ -94,6 +95,12 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         if (isRegionContextMenuOpen.value === true) {
             return;
         }
+        // Shift + ドラッグは矩形選択 (新規リージョン作成やシークより優先)
+        if (event.shiftKey === true) {
+            event.preventDefault();
+            beginMarqueeSelection(event.clientX, event.clientY);
+            return;
+        }
         const rect = event.currentTarget.getBoundingClientRect();
         const localX = event.clientX - rect.left;
         const second = snapSecond(localX / pixelsPerSecond.value);
@@ -109,10 +116,14 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
         // 最初のクリックで即シークが動く (DAW 流)
         seek(second);
-        selectedRegionId.value = null;
+        clearRegionSelection();
     };
 
     const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        // 矩形選択中はトラック側の新規作成ドラッグを走らせない
+        if (isMarqueeSelecting.value === true) {
+            return;
+        }
         const state = dragStateRef.current;
         if (state.active === false) {
             return;
@@ -138,6 +149,9 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
     };
 
     const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (isMarqueeSelecting.value === true) {
+            return;
+        }
         const state = dragStateRef.current;
         if (state.active === false) {
             return;

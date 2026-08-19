@@ -16,7 +16,7 @@ import {
 import { redo, undo } from '~/utils/history';
 import { pausePlayback, seek, seekToProjectEnd, seekToProjectStart, togglePlayStop } from '~/utils/playback';
 import { saveProject } from '~/utils/project';
-import { beginPushToTalk, deleteSelectedRegion, endPushToTalk } from '~/utils/regions';
+import { beginPushToTalk, deleteSelectedRegions, endPushToTalk } from '~/utils/regions';
 import { setTimelineZoom } from '~/utils/timeline-zoom';
 
 
@@ -189,7 +189,7 @@ export function useEditorShortcuts(): void {
                     return;
                 }
                 event.preventDefault();
-                deleteSelectedRegion();
+                deleteSelectedRegions();
                 return;
             }
 

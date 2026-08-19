@@ -189,8 +189,22 @@ export const regions = signal<Region[]>([]);
 /** FireRedVAD で検出した発話区間 */
 export const vadSegments = signal<VADSegment[]>([]);
 
-/** 現在選択中のリージョン ID (Delete キー削除と右クリック削除の対象) */
-export const selectedRegionId = signal<string | null>(null);
+/** 現在選択中のリージョン ID 群 (Delete キー削除・右クリック一括操作・Shift 複数選択の対象) */
+export const selectedRegionIds = signal<ReadonlySet<string>>(new Set());
+
+/**
+ * 矩形選択 (Shift + ドラッグ) のドラッグ中プレビュー用バウンディングボックス。
+ * マウスを離した時点で null に戻し、選択状態は selectedRegionIds のみで表現する
+ */
+export const marqueeBounds = signal<{
+    leftPx: number;
+    topPx: number;
+    widthPx: number;
+    heightPx: number;
+} | null>(null);
+
+/** Shift + ドラッグによる矩形選択を引いている最中か (トラック側の新規作成ドラッグと競合させない) */
+export const isMarqueeSelecting = signal(false);
 
 // ***** 履歴 (Undo / Redo) *****
 

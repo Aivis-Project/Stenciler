@@ -5,11 +5,12 @@ import {
     orderedSpeakers,
     playheadSec,
     regions,
-    selectedRegionId,
+    selectedRegionIds,
     trackHeight,
 } from '~/stores/editor';
 import Utils from '~/utils';
 import { pushHistory } from '~/utils/history';
+import { clearRegionSelection, selectSingleRegion } from '~/utils/selection';
 import { snapSecond } from '~/utils/snapping';
 
 import type { ActiveKeyRegion, Region } from '~/types';
@@ -27,6 +28,26 @@ export function createRegionId(): string {
  */
 export function createTagId(): string {
     return `tag-${Utils.createUUID()}`;
+}
+
+
+/**
+ * 指定リージョン群に同じタグを一括付与する。
+ * 複数話者にまたがる選択では呼び出し側がメニューを出さない想定
+ *
+ * @param regionIds 対象リージョン ID 群
+ * @param tagId 新しいタグ ID。`null` でタグなし
+ */
+export function setRegionsTag(regionIds: ReadonlySet<string>, tagId: string | null): void {
+    if (regionIds.size === 0) {
+        return;
+    }
+    pushHistory();
+    regions.value = regions.value.map((region) => (
+        regionIds.has(region.id) === true
+            ? { ...region, tagId, origin: 'manual' as const, trust: undefined }
+            : region
+    ));
 }
 
 
@@ -84,7 +105,7 @@ export function addRegion(speakerId: string, startSec: number, endSec: number, a
         )),
         region,
     ].sort((a, b) => a.startSec - b.startSec);
-    selectedRegionId.value = region.id;
+    selectSingleRegion(region.id);
 }
 
 
@@ -115,15 +136,46 @@ export function updateRegionRange(regionId: string, startSec: number, endSec: nu
 
 
 /**
- * 選択中のリージョンを削除する。
+ * 選択中のリージョンをすべて削除する。
  * 何も選択されていなければ何もしない
  */
-export function deleteSelectedRegion(): void {
-    const id = selectedRegionId.value;
-    if (id === null) {
+export function deleteSelectedRegions(): void {
+    const ids = selectedRegionIds.value;
+    if (ids.size === 0) {
         return;
     }
-    deleteRegion(id);
+    pushHistory();
+    regions.value = regions.value.filter((region) => ids.has(region.id) === false);
+    clearRegionSelection();
+}
+
+
+/** deleteSelectedRegions の別名 (既存 import 互換) */
+export function deleteSelectedRegion(): void {
+    deleteSelectedRegions();
+}
+
+
+/**
+ * 指定リージョン群を一括削除する。
+ *
+ * @param regionIds 削除対象 ID 群
+ */
+export function deleteRegions(regionIds: ReadonlySet<string>): void {
+    if (regionIds.size === 0) {
+        return;
+    }
+    pushHistory();
+    regions.value = regions.value.filter((region) => regionIds.has(region.id) === false);
+    const remaining = new Set(selectedRegionIds.value);
+    for (const id of regionIds) {
+        remaining.delete(id);
+    }
+    if (remaining.size === 0) {
+        clearRegionSelection();
+        return;
+    }
+    selectedRegionIds.value = remaining;
 }
 
 
@@ -131,11 +183,7 @@ export function deleteSelectedRegion(): void {
  * 指定リージョンを削除する。
  */
 export function deleteRegion(regionId: string): void {
-    pushHistory();
-    regions.value = regions.value.filter((region) => region.id !== regionId);
-    if (selectedRegionId.value === regionId) {
-        selectedRegionId.value = null;
-    }
+    deleteRegions(new Set([regionId]));
 }
 
 
@@ -216,7 +264,7 @@ export function beginPushToTalk(key: string): void {
         ...activeKeyRegions.value,
         [key]: { speakerId: speaker.id, regionId, startSec },
     };
-    selectedRegionId.value = regionId;
+    selectedRegionIds.value = new Set([regionId]);
 }
 
 

@@ -43,9 +43,11 @@ function buildGroups(): ShortcutGroup[] {
             title: '選択範囲の操作',
             rows: [
                 { keys: ['1', '2', '3', '…'], description: '対応する話者の選択範囲を生成 (押下中は playhead に追従 / 離した時に確定。再生中・停止中どちらでも可)' },
-                { keys: [delKey], description: '選択中の範囲を削除' },
+                { keys: [delKey], description: '選択中の範囲を削除 (複数選択時は一括削除)' },
                 { keys: [`${modKey}`, 'Backspace'], description: '選択中の範囲を削除 (Mac で Del キーがないとき)' },
-                { keys: ['右クリック'], description: '選択範囲に対するメニューを表示' },
+                { keys: ['Shift', 'クリック'], description: '複数の選択範囲を追加 / 解除' },
+                { keys: ['Shift', 'ドラッグ'], description: '矩形で選択範囲を一括選択 (角丸の選択枠)' },
+                { keys: ['右クリック'], description: '選択範囲に対するメニューを表示 (タグ一括付与は同一話者のみ)' },
             ],
         },
         {
