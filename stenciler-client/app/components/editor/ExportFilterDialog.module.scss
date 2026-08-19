@@ -56,6 +56,33 @@
     font-weight: 700;
 }
 
+// セクションタイトルと同じ行にサマリを右寄せで並べる
+.export-filter-dialog__section-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.export-filter-dialog__overlap-summary {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    color: rgb(var(--text-placeholder));
+    font-size: 0.75rem;
+}
+
+.export-filter-dialog__overlap-summary-separator {
+    color: rgb(var(--color-border-light));
+}
+
+// 重なりありが 1 件以上あるときだけ注意色にして、書き出し前に目へ入るようにする
+.export-filter-dialog__overlap-summary-warn {
+    color: rgb(var(--color-highlight));
+    font-weight: 600;
+}
+
 .export-filter-dialog__mode-group {
     gap: 4px;
     width: 100%;

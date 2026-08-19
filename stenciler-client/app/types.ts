@@ -18,8 +18,19 @@ export type SpeakerTag = {
 };
 
 /**
+ * 話者トラックの種別。
+ * - normal: 特定の人物に帰属する通常の話者
+ * - other: 「その他 (ガヤ・判別不能な音声)」トラック。誰の声か特定できない人声をまとめてマスクする
+ *
+ * 設計意図: 書き出しの clean / overlapped 自動分類は「音になっている人声がすべてマスクされている」ことを
+ * 前提にするため、個別話者に分類できないガヤも 1 トラックでマスクする運用を機械可読にする。
+ * other のリージョンはオーバーラップ判定には参加するが、書き出しフィルタの初期選択からは外れる
+ */
+export type SpeakerKind = 'normal' | 'other';
+
+/**
  * 話者ひとり分の定義。
- * トラック表示・色・キー番号 (順序)・ソロ状態・任意タグ群を保持する。
+ * トラック表示・色・キー番号 (順序)・ソロ状態・種別・任意タグ群を保持する。
  */
 export type Speaker = {
     id: string;
@@ -27,6 +38,8 @@ export type Speaker = {
     color: string;
     order: number;
     isSolo: boolean;
+    /** 話者の種別 (通常 / その他・ガヤ)。旧形式 JSON では省略され normal 扱いになる */
+    kind: SpeakerKind;
     /** 当該話者に紐づくタグ定義群。空配列はタグなしの話者 */
     tags: SpeakerTag[];
 };
@@ -73,7 +86,8 @@ export type ProjectFile = {
     audioFileName: string;
     /** 保存時点の音声長 (秒)。旧形式 JSON では省略されている場合がある */
     durationSec?: number;
-    speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order' | 'tags'>>;
+    /** kind は種別導入前の旧形式 JSON に存在しないため optional (欠落は normal として読む) */
+    speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order' | 'tags'> & { kind?: SpeakerKind }>;
     regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec' | 'tagId'>>;
     /** FireRedVAD の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
     vadSegments?: VADSegment[];

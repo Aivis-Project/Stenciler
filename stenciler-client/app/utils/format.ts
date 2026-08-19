@@ -59,19 +59,27 @@ export function formatExportDuration(seconds: number): string {
 
 /**
  * 区間分割書き出し用の FLAC ファイル名を組み立てる。
- * 連番は書き出し先フォルダ内の通し番号、時刻は開始・終了・尺をすべて含める
+ * 連番は書き出し先フォルダ内の通し番号、時刻は開始・終了・尺をすべて含める。
+ * 他話者との被りがある区間は末尾に被り率を付け、フォルダ構造から切り離しても混入度合いが追えるようにする
  *
- * @param localIndex 話者ごとの 1 始まりの連番 (タグサブフォルダをまたいで共通)
+ * @param localIndex 話者ごとの 1 始まりの連番 (clean / overlapped とタグサブフォルダをまたいで共通)
  * @param startSec 区間開始秒
  * @param endSec 区間終了秒
- * @returns 例: `0001_0m45.400s-0m52.310s_6.910s.flac`
+ * @param overlapPercent 被り時間の割合 (1〜100 の整数)。被りなしは null
+ * @returns 例: `0001_0m45.400s-0m52.310s_6.910s.flac`, `0002_1m02.000s-1m05.000s_3.000s_ovl8%.flac`
  */
-export function buildSegmentExportFilename(localIndex: number, startSec: number, endSec: number): string {
+export function buildSegmentExportFilename(
+    localIndex: number,
+    startSec: number,
+    endSec: number,
+    overlapPercent: number | null = null,
+): string {
     const indexPart = String(localIndex).padStart(4, '0');
     const startPart = formatExportTimestamp(startSec);
     const endPart = formatExportTimestamp(endSec);
     const durationPart = formatExportDuration(endSec - startSec);
-    return `${indexPart}_${startPart}-${endPart}_${durationPart}.flac`;
+    const overlapPart = overlapPercent !== null ? `_ovl${overlapPercent}%` : '';
+    return `${indexPart}_${startPart}-${endPart}_${durationPart}${overlapPart}.flac`;
 }
 
 

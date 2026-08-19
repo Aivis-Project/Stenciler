@@ -193,6 +193,27 @@
     text-align: center;
 }
 
+// ***** 種別切替セクション *****
+
+.speaker-definition-dialog__kind-section {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-left: 38px;
+}
+
+.speaker-definition-dialog__kind-label {
+    color: rgb(var(--text-light));
+    font-size: 0.75rem;
+}
+
+.speaker-definition-dialog__kind-caption {
+    padding-left: 24px;
+    color: rgb(var(--text-placeholder));
+    font-size: 0.7rem;
+    line-height: 1.6;
+}
+
 // ***** タグ管理セクション *****
 
 .speaker-definition-dialog__tag-section {

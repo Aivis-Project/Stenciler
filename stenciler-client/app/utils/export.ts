@@ -1,3 +1,4 @@
+import dayjs from 'dayjs';
 import JSZip from 'jszip';
 
 import {
@@ -14,6 +15,7 @@ import {
 import { encodeAudioBufferToFLAC } from '~/utils/flac';
 import { buildSegmentExportFilename, sanitizeExportFilenameStem } from '~/utils/format';
 import { downloadBlob } from '~/utils/picker';
+import { buildProjectFile } from '~/utils/project';
 
 import type { Region } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
@@ -45,6 +47,122 @@ type SegmentExportUnit = {
 };
 
 
+/** 他話者リージョンとの交差 1 件分 (manifest の overlaps 配列に記録する) */
+type OverlapInterval = {
+    speakerId: string;
+    startSec: number;
+    endSec: number;
+};
+
+
+/** 出力単位 1 件分のオーバーラップ集計結果 */
+type UnitOverlapInfo = {
+    /** 他話者リージョンとの交差リスト (時系列順)。空配列なら clean */
+    overlaps: OverlapInterval[];
+    /** 交差区間のユニオン合計秒数 (複数話者の同時被りを二重に数えない) */
+    overlapTotalSec: number;
+    /** ユニオン合計秒数 ÷ 出力単位の実音声合計秒数 (0.0〜1.0) */
+    overlapRatio: number;
+};
+
+
+/** 書き出し zip に同梱する manifest の 1 ファイル分エントリ */
+type ExportManifestFileEntry = {
+    /** zip 内の相対パス */
+    path: string;
+    speakerId: string;
+    speakerName: string;
+    tagId: string | null;
+    tagName: string | null;
+    /** 元タイムライン上の出力範囲 (最初の子区間の開始〜最後の子区間の終了) */
+    startSec: number;
+    endSec: number;
+    /** 出力を構成する子区間 (隣接マージ時は複数、厳密モードでは常に 1 件) */
+    segments: Array<{ startSec: number; endSec: number }>;
+    /** 他話者の声が 1 サンプルでも重なっているか (= overlapped フォルダ行きか) */
+    isOverlapped: boolean;
+    /** 被り相手の話者と交差区間のリスト */
+    overlaps: Array<{ speakerId: string; speakerName: string; startSec: number; endSec: number }>;
+    overlapTotalSec: number;
+    overlapRatio: number;
+};
+
+
+/**
+ * 出力単位の各子区間と、他話者リージョンとの時間交差を集計する。
+ *
+ * 設計意図: clean / overlapped の分類は手動ラベルでなく全話者マスクからの導出値とする。
+ * 「音になっている人声はすべていずれかのトラックでマスクされている」運用が前提で、
+ * 種別 (通常 / その他・ガヤ) を問わず自分以外の全リージョンを交差判定の相手にする。
+ * 隣接マージのギャップ部分は無音置換されて他話者の声が混入しないため、判定対象は子区間のみとする
+ *
+ * @param unit 出力単位 (隣接マージ済みの場合は子区間が複数)
+ * @param allRegions 全リージョン (フィルタ前の全体。書き出し対象外の話者のマスクも判定に使う)
+ * @returns 交差リストとユニオン集計
+ */
+function computeUnitOverlap(unit: SegmentExportUnit, allRegions: Region[]): UnitOverlapInfo {
+    // 子区間ごとに他話者リージョンとの交差を収集する
+    const overlaps: OverlapInterval[] = [];
+    for (const segment of unit.segments) {
+        for (const region of allRegions) {
+            if (region.speakerId === unit.speakerId) {
+                continue;
+            }
+            const intersectStart = Math.max(segment.startSec, region.startSec);
+            const intersectEnd = Math.min(segment.endSec, region.endSec);
+            if (intersectEnd > intersectStart) {
+                overlaps.push({
+                    speakerId: region.speakerId,
+                    startSec: Number(intersectStart.toFixed(3)),
+                    endSec: Number(intersectEnd.toFixed(3)),
+                });
+            }
+        }
+    }
+    overlaps.sort((a, b) => a.startSec - b.startSec);
+
+    // 被り秒数は交差区間のユニオン長で数える (2 人同時に被った時間を 2 倍にしない)。
+    // 初回は currentStart が -Infinity のままなので、確定済み区間があるときだけ加算する (Infinity 同士の減算は NaN になる)
+    let unionTotalSec = 0;
+    let currentStart = Number.NEGATIVE_INFINITY;
+    let currentEnd = Number.NEGATIVE_INFINITY;
+    for (const interval of overlaps) {
+        if (interval.startSec > currentEnd) {
+            if (Number.isFinite(currentStart) === true) {
+                unionTotalSec += currentEnd - currentStart;
+            }
+            currentStart = interval.startSec;
+            currentEnd = interval.endSec;
+        } else {
+            currentEnd = Math.max(currentEnd, interval.endSec);
+        }
+    }
+    if (Number.isFinite(currentStart) === true) {
+        unionTotalSec += currentEnd - currentStart;
+    }
+
+    // 被り率の分母は出力単位の実音声合計 (マージ時の無音ギャップは含めない)
+    const totalDurationSec = unit.segments.reduce((sum, segment) => sum + (segment.endSec - segment.startSec), 0);
+    return {
+        overlaps,
+        overlapTotalSec: Number(unionTotalSec.toFixed(3)),
+        overlapRatio: totalDurationSec > 0 ? unionTotalSec / totalDurationSec : 0,
+    };
+}
+
+
+/**
+ * 被り率 (0.0〜1.0) をファイル名向けのパーセント整数へ変換する。
+ * 微小な被りが `0%` と矛盾表記にならないよう切り上げで 1〜100 に収める
+ *
+ * @param overlapRatio 被り率
+ * @returns 1〜100 のパーセント整数
+ */
+function formatOverlapPercent(overlapRatio: number): number {
+    return Math.min(100, Math.max(1, Math.ceil(overlapRatio * 100)));
+}
+
+
 /**
  * リージョンがフィルタの選択に合致するか判定する。
  * 話者そのものが選択されていなければ false、話者は選択されているがタグが選択されていなければ false
@@ -61,12 +179,15 @@ function isRegionIncluded(region: Region, filter: ExportFilter): boolean {
 
 /**
  * 「全話者・全タグ」(タグなしを含む) を選択した状態のフィルタを作る。
- * ダイアログの初期状態と、未指定時のデフォルトに使う
+ * ダイアログの初期状態と、未指定時のデフォルトに使う。
+ * 種別が「その他 (ガヤ)」の話者はガヤ自体のセグメントが通常不要なため、初期選択から外す (空集合にする)
  */
 export function buildDefaultExportFilter(): ExportFilter {
     const map = new Map<string, Set<string | null>>();
     for (const speaker of speakers.value) {
-        const tagIds: Array<string | null> = [null, ...speaker.tags.map((tag) => tag.id)];
+        const tagIds: Array<string | null> = speaker.kind === 'other'
+            ? []
+            : [null, ...speaker.tags.map((tag) => tag.id)];
         map.set(speaker.id, new Set<string | null>(tagIds));
     }
     return { speakerTagSelections: map };
@@ -316,8 +437,13 @@ export async function exportSegmentZip(
         const exportUnits = buildSegmentExportUnits(filteredRegions, shouldMergeAdjacent)
             .sort((a, b) => a.segments[0].startSec - b.segments[0].startSec);
 
-        // 話者ごとに 1 から振り直す連番 (タグサブフォルダをまたいで共通)
+        // 話者ごとに 1 から振り直す連番 (clean / overlapped とタグサブフォルダをまたいで共通。時系列で追える)
         const localIndexBySpeakerId = new Map<string, number>();
+        // manifest に記録するファイルエントリ (zip への格納順 = 時系列順)
+        const manifestFiles: ExportManifestFileEntry[] = [];
+        // 話者 ID → 表示名の逆引き (manifest の overlaps に被り相手の名前を載せるのに使う)
+        const speakerNameById = new Map(speakers.value.map((item) => [item.id, item.name]));
+        let overlappedFileCount = 0;
 
         for (const unit of exportUnits) {
             const speaker = speakers.value.find((item) => item.id === unit.speakerId);
@@ -327,23 +453,74 @@ export async function exportSegmentZip(
             const nextLocalIndex = (localIndexBySpeakerId.get(unit.speakerId) ?? 0) + 1;
             localIndexBySpeakerId.set(unit.speakerId, nextLocalIndex);
 
+            // 他話者マスクとの交差から clean / overlapped を自動分類する (フィルタ対象外の話者のマスクも判定に使う)
+            const overlapInfo = computeUnitOverlap(unit, regions.value);
+            const isOverlapped = overlapInfo.overlaps.length > 0;
+            if (isOverlapped === true) {
+                overlappedFileCount += 1;
+            }
+
             const exportStartSec = unit.segments[0].startSec;
             const exportEndSec = unit.segments[unit.segments.length - 1].endSec;
             const speakerFolderName = `${String(speaker.order + 1).padStart(2, '0')}_${sanitizeExportFilenameStem(speaker.name, `speaker_${speaker.order + 1}`)}`;
+            // 話者フォルダ直下を clean / overlapped で分け、「他話者混入なし」の保証をフォルダ名だけで読めるようにする
+            const overlapFolderName = isOverlapped === true ? 'overlapped' : 'clean';
             const tagFolderName = resolveTagFolderName(speaker.id, unit.tagId);
-            const finalFolderName = tagFolderName === null ? speakerFolderName : `${speakerFolderName}/${tagFolderName}`;
-            const flacName = buildSegmentExportFilename(nextLocalIndex, exportStartSec, exportEndSec);
+            const finalFolderName = tagFolderName === null
+                ? `${speakerFolderName}/${overlapFolderName}`
+                : `${speakerFolderName}/${overlapFolderName}/${tagFolderName}`;
+            // overlapped 側のファイル名には被り率を付け、フォルダをフラット化しても混入度合いが追えるようにする
+            const overlapPercent = isOverlapped === true ? formatOverlapPercent(overlapInfo.overlapRatio) : null;
+            const flacName = buildSegmentExportFilename(nextLocalIndex, exportStartSec, exportEndSec, overlapPercent);
             const flacData = encodeSegmentUnitToFLAC(buffer, unit);
             // 話者フォルダの中をさらにタグ別にサブフォルダ化することで、書き出し後の TTS 学習素材選別を機械化しやすくする
             zip.folder(finalFolderName)?.file(flacName, flacData);
+
+            // manifest エントリを積む (被り相手の話者名も解決して機械処理と人間の目視の両方で追えるようにする)
+            const tagName = unit.tagId !== null
+                ? speaker.tags.find((tag) => tag.id === unit.tagId)?.name ?? null
+                : null;
+            manifestFiles.push({
+                path: `${finalFolderName}/${flacName}`,
+                speakerId: speaker.id,
+                speakerName: speaker.name,
+                tagId: unit.tagId,
+                tagName,
+                startSec: exportStartSec,
+                endSec: exportEndSec,
+                segments: unit.segments.map((segment) => ({ startSec: segment.startSec, endSec: segment.endSec })),
+                isOverlapped,
+                overlaps: overlapInfo.overlaps.map((interval) => ({
+                    speakerId: interval.speakerId,
+                    speakerName: speakerNameById.get(interval.speakerId) ?? '',
+                    startSec: interval.startSec,
+                    endSec: interval.endSec,
+                })),
+                overlapTotalSec: overlapInfo.overlapTotalSec,
+                overlapRatio: Number(overlapInfo.overlapRatio.toFixed(4)),
+            });
         }
+
+        // manifest はプロジェクト JSON を無加工で埋め込み、書き出し由来の情報だけを files に追加するラッパー形式。
+        // マスクの正本スキーマをプロジェクト JSON の 1 つに保ちながら、消費側が交差計算を再実装せずに済むようにする
+        const manifest = {
+            version: 1,
+            exportedAt: dayjs().toISOString(),
+            exportMode: mode,
+            project: buildProjectFile(),
+            files: manifestFiles,
+        };
+        zip.file('manifest.json', JSON.stringify(manifest, null, 2));
 
         const blob = await zip.generateAsync({ type: 'blob' });
         downloadBlob(blob, 'stenciler-segments.zip');
+        // 書き出し結果の内訳 (混入なし / 重なりあり) を通知に含め、意図しない被りの見落としに気づけるようにする
+        const cleanFileCount = manifestFiles.length - overlappedFileCount;
+        const summaryText = `他話者との重なりなし ${cleanFileCount}件 / 重なりあり ${overlappedFileCount}件に分類しています。`;
         if (shouldMergeAdjacent === true) {
-            showSnackbar('success', '区間ごとに分割した音声を書き出しました。短い無音で隣接する同一話者・同一タグの区間は 1 ファイルにまとめています。');
+            showSnackbar('success', `区間ごとに分割した音声を書き出しました。${summaryText}`);
         } else {
-            showSnackbar('success', '区間ごとに分割 (厳密) した音声を書き出しました。');
+            showSnackbar('success', `区間ごとに分割 (厳密) した音声を書き出しました。${summaryText}`);
         }
     } catch (error) {
         console.error('Failed to export segment FLAC zip:', error);
@@ -351,6 +528,31 @@ export async function exportSegmentZip(
     } finally {
         isExporting.value = false;
     }
+}
+
+
+/**
+ * 現在のフィルタ選択とモードで書き出した場合の clean / overlapped 件数を事前集計する。
+ * 書き出しダイアログのサマリ表示に使い、ズーム倍率によっては視認できない微小な被りにも書き出し前に気づけるようにする
+ *
+ * @param filter 書き出し対象フィルタ
+ * @param mode 書き出しモード (segments-strict のみマージなしで数える。concatenated は連結前の発話まとまり単位)
+ * @returns clean / overlapped それぞれの出力ファイル数
+ */
+export function summarizeExportOverlap(filter: ExportFilter, mode: ExportMode): { cleanCount: number; overlappedCount: number } {
+    const filteredRegions = regions.value
+        .filter((region) => region.endSec > region.startSec && isRegionIncluded(region, filter));
+    const shouldMergeAdjacent = mode !== 'segments-strict';
+    const exportUnits = buildSegmentExportUnits(filteredRegions, shouldMergeAdjacent);
+    // 実際の書き出しと同じ交差判定で overlapped 件数を数える (FLAC エンコードはしないので軽量)
+    let overlappedCount = 0;
+    for (const unit of exportUnits) {
+        const overlapInfo = computeUnitOverlap(unit, regions.value);
+        if (overlapInfo.overlaps.length > 0) {
+            overlappedCount += 1;
+        }
+    }
+    return { cleanCount: exportUnits.length - overlappedCount, overlappedCount };
 }
 
 

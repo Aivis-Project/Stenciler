@@ -17,6 +17,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import {
     Button,
+    Checkbox,
     Input,
     Modal,
     ModalBody,
@@ -34,7 +35,7 @@ import { createTagId } from '~/utils/regions';
 import styles from './SpeakerDefinitionDialog.module.scss';
 
 import type { DragEndEvent } from '@dnd-kit/core';
-import type { SpeakerTag } from '~/types';
+import type { SpeakerKind, SpeakerTag } from '~/types';
 
 
 export type SpeakerDefinitionItem = {
@@ -43,6 +44,7 @@ export type SpeakerDefinitionItem = {
     color: string;
     order: number;
     isSolo: boolean;
+    kind: SpeakerKind;
     tags: SpeakerTag[];
 };
 
@@ -205,6 +207,7 @@ function SortableSpeakerCard({
     colorPresets,
     onNameChange,
     onColorChange,
+    onKindChange,
     onRemove,
     onAddTag,
     onTagNameChange,
@@ -217,6 +220,7 @@ function SortableSpeakerCard({
     colorPresets: string[];
     onNameChange: (id: string, name: string) => void;
     onColorChange: (id: string, color: string) => void;
+    onKindChange: (id: string, kind: SpeakerKind) => void;
     onRemove: (id: string) => void;
     onAddTag: (speakerId: string) => void;
     onTagNameChange: (speakerId: string, tagId: string, name: string) => void;
@@ -315,6 +319,22 @@ function SortableSpeakerCard({
                     })}
                 </div>
 
+                {/* ***** 種別切替: 誰の声か特定できない人声 (ガヤ・モブ) をまとめるトラックか ***** */}
+                <div className={styles['speaker-definition-dialog__kind-section']}>
+                    <Checkbox
+                        size="sm"
+                        isSelected={speaker.kind === 'other'}
+                        onValueChange={(value) => onKindChange(speaker.id, value === true ? 'other' : 'normal')}
+                    >
+                        <span className={styles['speaker-definition-dialog__kind-label']}>
+                            「その他」トラックにする (ガヤ・判別できない音声)
+                        </span>
+                    </Checkbox>
+                    <p className={styles['speaker-definition-dialog__kind-caption']}>
+                        誰の声か特定できない人声をまとめてマスクするトラックです。他の話者のオーバーラップ判定に使われ、書き出し対象の初期選択からは外れます
+                    </p>
+                </div>
+
                 {/* ***** タグ管理: 同一話者の中で『吐息』『歌唱』のような枝分かれを残すための任意ラベル ***** */}
                 <div className={styles['speaker-definition-dialog__tag-section']}>
                     <div className={styles['speaker-definition-dialog__tag-section-header']}>
@@ -388,6 +408,12 @@ export default function SpeakerDefinitionDialog({
         )));
     };
 
+    const updateSpeakerKind = (id: string, kind: SpeakerKind): void => {
+        onSpeakersChange(speakers.map((speaker) => (
+            speaker.id === id ? { ...speaker, kind } : speaker
+        )));
+    };
+
     const removeSpeaker = (id: string): void => {
         if (speakers.length <= 1) {
             return;
@@ -411,6 +437,7 @@ export default function SpeakerDefinitionDialog({
                 color: colorPresets[nextIndex % colorPresets.length],
                 order: nextIndex,
                 isSolo: false,
+                kind: 'normal' as const,
                 tags: [],
             },
         ].map((speaker, order) => ({ ...speaker, order })));
@@ -504,6 +531,7 @@ export default function SpeakerDefinitionDialog({
                                                     colorPresets={colorPresets}
                                                     onNameChange={updateSpeakerName}
                                                     onColorChange={updateSpeakerColor}
+                                                    onKindChange={updateSpeakerKind}
                                                     onRemove={removeSpeaker}
                                                     onAddTag={addTag}
                                                     onTagNameChange={updateTagName}

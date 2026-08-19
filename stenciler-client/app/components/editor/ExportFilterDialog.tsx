@@ -10,7 +10,7 @@ import {
     Radio,
 } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
-import { signal } from '@preact/signals-react';
+import { computed, signal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { useSnackbar } from '~/contexts/snackbar';
@@ -23,6 +23,7 @@ import {
     buildDefaultExportFilter,
     exportConcatenatedZip,
     exportSegmentZip,
+    summarizeExportOverlap,
 } from '~/utils/export';
 
 import styles from './ExportFilterDialog.module.scss';
@@ -63,6 +64,10 @@ export default function ExportFilterDialog() {
     const filterRef = useRef(signal<ExportFilter>({ speakerTagSelections: new Map() }));
     const mode = modeRef.current;
     const filter = filterRef.current;
+
+    // 現在の選択で書き出した場合の「重なりなし / 重なりあり」件数。書き出し前の最終検収として常時表示する
+    const overlapSummaryRef = useRef(computed(() => summarizeExportOverlap(filterRef.current.value, modeRef.current.value)));
+    const overlapSummary = overlapSummaryRef.current;
 
     // ダイアログが開かれた瞬間に、現在の話者構成から「全選択」の初期フィルタを組み直す
     useEffect(() => {
@@ -171,8 +176,18 @@ export default function ExportFilterDialog() {
 
                     {/* ***** 話者 × タグ ツリー ***** */}
                     <div className={`${styles['export-filter-dialog__section']} ${styles['export-filter-dialog__section--target']}`}>
-                        <div className={styles['export-filter-dialog__section-title']}>
-                            書き出し対象 (話者・タグ)
+                        <div className={styles['export-filter-dialog__section-header']}>
+                            <div className={styles['export-filter-dialog__section-title']}>
+                                書き出し対象 (話者・タグ)
+                            </div>
+                            {/* 他話者マスクとの交差から導出した内訳。微小な被りの見落としをここで検収できる */}
+                            <div className={styles['export-filter-dialog__overlap-summary']}>
+                                <span>他話者との重なりなし {overlapSummary.value.cleanCount}件</span>
+                                <span className={styles['export-filter-dialog__overlap-summary-separator']}>/</span>
+                                <span className={overlapSummary.value.overlappedCount > 0 ? styles['export-filter-dialog__overlap-summary-warn'] : undefined}>
+                                    重なりあり {overlapSummary.value.overlappedCount}件
+                                </span>
+                            </div>
                         </div>
                         <div className={styles['export-filter-dialog__tree']}>
                             {orderedSpeakers.value.map((speaker) => {

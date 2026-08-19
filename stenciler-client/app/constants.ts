@@ -15,9 +15,9 @@ import type { Speaker } from '~/types';
  */
 export function createDefaultSpeakers(): Speaker[] {
     return [
-        { id: `speaker-${Utils.createUUID()}`, name: '話者A', color: '#41A2EC', order: 0, isSolo: false, tags: [] },
-        { id: `speaker-${Utils.createUUID()}`, name: '話者B', color: '#F5A623', order: 1, isSolo: false, tags: [] },
-        { id: `speaker-${Utils.createUUID()}`, name: '話者C', color: '#FBEEEA', order: 2, isSolo: false, tags: [] },
+        { id: `speaker-${Utils.createUUID()}`, name: '話者A', color: '#41A2EC', order: 0, isSolo: false, kind: 'normal', tags: [] },
+        { id: `speaker-${Utils.createUUID()}`, name: '話者B', color: '#F5A623', order: 1, isSolo: false, kind: 'normal', tags: [] },
+        { id: `speaker-${Utils.createUUID()}`, name: '話者C', color: '#FBEEEA', order: 2, isSolo: false, kind: 'normal', tags: [] },
     ];
 }
 

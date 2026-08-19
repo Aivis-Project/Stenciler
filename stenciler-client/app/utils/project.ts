@@ -256,6 +256,8 @@ export function buildProjectFile(): ProjectFile {
             name: speaker.name,
             color: speaker.color,
             order,
+            // 種別 (通常 / その他・ガヤ) も永続化し、書き出し分類や後続のデータ処理で機械可読にする
+            kind: speaker.kind,
             // タグ定義 (id, name の最小ペア) は話者と一緒に永続化する
             tags: speaker.tags.map((tag) => ({ id: tag.id, name: tag.name })),
         })),
@@ -317,6 +319,8 @@ export function createProjectSnapshotFromFile(project: ProjectFile): HistorySnap
                 color: speaker.color,
                 order: speaker.order,
                 isSolo: false,
+                // 種別導入前の旧形式 JSON や不正値は normal (通常の話者) として読む
+                kind: speaker.kind === 'other' ? 'other' as const : 'normal' as const,
                 tags: validatedTags,
             };
         })
