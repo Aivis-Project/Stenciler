@@ -41,9 +41,14 @@ CLUSTER_AHC_MIN_SEGMENTS = 2
 # ***** 混合セグメントの分割照合 (無音を挟まず話者が切り替わる VAD セグメントの検出・分割) *****
 
 # 分割候補判定より短いセグメントは、そもそも半マルコフ Viterbi による復号の対象にしない
-# 3秒窓では1窓しか作れず状態変化を検出できない。
-# 短い音声をゼロ詰めして通しても埋め込みの信頼性が大きく落ちるだけで、「境界なし」の証拠にはならない
-CLUSTER_SPLIT_MIN_DECODABLE_SEGMENT_SECONDS = 3.0
+# 2秒を下回ると、短い窓を使っても状態変化を検出できるだけの窓数を確保できない
+# 短い音声をゼロ詰めして通しても埋め込みの信頼性が大きく落ちるだけで、「境界なし」の証拠にはならない。
+# 話者が直列に入れ替わる短い区間は 2〜3秒台になりやすく、下限が 3.0秒だと分割対象から外れやすい
+CLUSTER_SPLIT_MIN_DECODABLE_SEGMENT_SECONDS = 2.0
+
+# 適応窓長の下限 (秒)。短いセグメントでは粗探索の窓長をセグメント長の半分まで縮め、最低でもこの窓長は確保する
+# 1.5秒窓は 3秒窓より照合ノイズが増えるが、Viterbi の遷移ペナルティと確信度の保守的な付与で誤提案を抑えられる
+CLUSTER_SPLIT_MIN_WINDOW_SECONDS = 1.5
 
 # セグメント長がこの秒数以上なら、左右窓の変化検知に関わらず分割候補にする
 # 初期値
@@ -77,15 +82,15 @@ CLUSTER_SPLIT_REFINE_RANGE_SECONDS = 1.0
 CLUSTER_SPLIT_MIN_FRAGMENT_SECONDS = 0.1
 
 # Viterbi (半マルコフ動的計画法) の状態遷移ペナルティと最小継続窓数
-# 初期値
-# ペナルティは窓ごとの発生コスト (1 - cosine) と同じスケールで、単発のノイズ的な逆転では乗り換えないだけの重みを持たせた。
+# ペナルティは窓ごとの発生コスト (1 - cosine) と同じスケールで、単発のノイズ的な逆転では乗り換えないだけの重みを持たせる。
+# 過分割を抑える安全側の重みとして 0.15 を採用する
 # 最小継続窓数はホップ 0.5秒基準で「最低でも1ホップ分は同じ状態が続く」ことを構造的に保証する下限
-CLUSTER_SPLIT_TRANSITION_PENALTY = 0.20
+CLUSTER_SPLIT_TRANSITION_PENALTY = 0.15
 CLUSTER_SPLIT_MIN_RUN_WINDOWS = 2
 
 # unknown 状態 (どの話者にも十分似ていない) の発生コスト
-# 初期値
-# CLUSTER_ASSIGN_MIN_COSINE (0.40) 相当の cosine を下回る窓だけが unknown を選ぶよう、対応する発生コスト (1 - 0.45 = 0.55) を割り当てた
+# cosine 0.40 相当の窓から unknown を選ぶ水準を目安にした値
+# これより低くすると既知話者へ割り当てるべき窓まで unknown へ流れやすくなる
 CLUSTER_SPLIT_UNKNOWN_EMISSION_COST = 0.55
 
 # AHC 島の割当を Viterbi の事前重みとして使うときのコスト割引
@@ -362,7 +367,7 @@ class SpeakerClustering:
         """
 
         segment_duration_sec = segment.end_sec - segment.start_sec
-        # 3秒窓で1窓も満たない短いセグメントは、復号しても状態が1つしか作れず変化を検出できない。
+        # 適応窓 (最短 1.5秒) を使っても状態変化を検出できるだけの窓数を確保できない短さなら、復号の対象にしない。
         # 短い音声をゼロ詰めして通しても埋め込みの信頼性が大きく落ちるだけで、「境界なし」の証拠にはならない
         if segment_duration_sec < CLUSTER_SPLIT_MIN_DECODABLE_SEGMENT_SECONDS:
             return False
@@ -393,7 +398,7 @@ class SpeakerClustering:
         """
         無音を挟まない話者交代を含む可能性がある VAD セグメントを、半マルコフ Viterbi で分割する。
 
-        1. 3秒窓・0.5秒ホップで話者スコア列を作り、`_decode_speaker_sequence_viterbi` で状態列 (話者 ID または unknown) を一括復号する。AHC 島の割当は初期値に固定せず、対象話者のコストをわずかに割り引く事前重みとしてのみ使う
+        1. 3秒窓・0.5秒ホップ (短いセグメントではセグメント長に応じて窓長を 1.5秒まで縮める) で話者スコア列を作り、`_decode_speaker_sequence_viterbi` で状態列 (話者 ID または unknown) を一括復号する。AHC 島の割当は初期値に固定せず、対象話者のコストをわずかに割り引く事前重みとしてのみ使う
         2. 状態が変わった隣接ランの境界 (窓中心間の中点) を `_refine_boundary_sec` で精密化する。精密化は境界ごとに独立して行うため、直前の境界より必ず後ろになるよう単調性を強制する
         3. 断片ごとに「最良系列」と「その断片の状態を禁止して再復号した系列」のコスト差をラン長で正規化し、確信度 3 段階 (trust tier) を付ける。unknown 状態の断片は話者を特定できていないので一律 low 扱いにする
 
@@ -407,13 +412,23 @@ class SpeakerClustering:
             list[_SegmentFragment]: 分割後の断片一覧 (時系列順、隙間なく元セグメントを覆う)
         """
 
+        # セグメントが標準窓の2倍に満たない場合は、窓長をセグメント長の半分まで縮めて最低3窓を確保する。
+        # 3秒固定のままだと 2〜3秒の短い切り替わりセグメントで窓が1つしか作れず、復号が成立しない
+        segment_duration_sec = segment.end_sec - segment.start_sec
+        if segment_duration_sec < CLUSTER_SPLIT_WINDOW_SECONDS * 2:
+            window_seconds = max(CLUSTER_SPLIT_MIN_WINDOW_SECONDS, segment_duration_sec / 2)
+        else:
+            window_seconds = CLUSTER_SPLIT_WINDOW_SECONDS
+        # ホップは窓長の 1/6 に保ち、窓を縮めたときも境界の見落としにくさを揃える
+        hop_seconds = window_seconds / 6
+
         profiles = SpeakerClustering._slide_speaker_scores(
             decision_audio,
             segment.start_sec,
             segment.end_sec,
             anchors_by_speaker,
-            CLUSTER_SPLIT_WINDOW_SECONDS,
-            CLUSTER_SPLIT_HOP_SECONDS,
+            window_seconds,
+            hop_seconds,
         )
         candidate_states: list[str | None] = [*anchors_by_speaker.keys(), None]
         # AHC 島の割当は「候補話者の事前重み」としてのみ使い、初期状態には固定しない
