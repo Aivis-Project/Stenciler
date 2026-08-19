@@ -150,3 +150,10 @@ cython_debug/
 
 # ignore .gitkeep
 !.gitkeep
+
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.ogg
+*.stenciler.json

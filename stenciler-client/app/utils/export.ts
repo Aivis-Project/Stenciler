@@ -3,12 +3,11 @@ import JSZip from 'jszip';
 import {
     audioBufferSignal,
     isExporting,
-    isFFmpegLoaded,
     orderedSpeakers,
     regions,
     speakers,
 } from '~/stores/editor';
-import { audioBufferToWAVBlob, encodeWAVBlobToFLAC, loadFFmpeg } from '~/utils/ffmpeg';
+import { encodeAudioBufferToFLAC } from '~/utils/flac';
 import { formatTime, sanitizeExportFilenameStem } from '~/utils/format';
 import { downloadBlob } from '~/utils/picker';
 
@@ -75,15 +74,6 @@ export async function exportSegmentZip(showSnackbar: SnackbarShow, filter?: Expo
 
     isExporting.value = true;
     try {
-        // 初回ロード中も busy にしておくことで、単一の FFmpeg インスタンスへ複数 export が流れ込む状態を避ける
-        if (isFFmpegLoaded.value === false) {
-            showSnackbar('warning', 'FLAC エクスポートには FFmpeg の準備が必要です。');
-            await loadFFmpeg(showSnackbar);
-        }
-        if (isFFmpegLoaded.value === false) {
-            return;
-        }
-
         // フィルタ未指定なら「全話者・全タグ」相当を使う
         const effectiveFilter = filter ?? buildDefaultExportFilter();
         const zip = new JSZip();
@@ -101,9 +91,8 @@ export async function exportSegmentZip(showSnackbar: SnackbarShow, filter?: Expo
             if (speaker === undefined) {
                 continue;
             }
-            const wavBlob = audioBufferToWAVBlob(buffer, region.startSec, region.endSec);
             const flacName = `${String(index + 1).padStart(4, '0')}_${formatTime(region.startSec).replace(':', 'm').replace('.', 's')}.flac`;
-            const flacData = await encodeWAVBlobToFLAC(wavBlob, flacName);
+            const flacData = await encodeAudioBufferToFLAC(buffer, region.startSec, region.endSec);
             // 話者フォルダの中をさらにタグ別にサブフォルダ化することで、書き出し後の TTS 学習素材選別を機械化しやすくする
             const speakerFolderName = `${String(speaker.order + 1).padStart(2, '0')}_${sanitizeExportFilenameStem(speaker.name, `speaker_${speaker.order + 1}`)}`;
             const tagFolderName = resolveTagFolderName(speaker.id, region.tagId);
@@ -116,7 +105,7 @@ export async function exportSegmentZip(showSnackbar: SnackbarShow, filter?: Expo
         showSnackbar('success', '区間ごとに分割した音声を書き出しました。');
     } catch (error) {
         console.error('Failed to export segment FLAC zip:', error);
-        showSnackbar('error', '分割音声の書き出しに失敗しました。選択区間と FFmpeg のログを確認してください。');
+        showSnackbar('error', '分割音声の書き出しに失敗しました。選択範囲を確認して、もう一度書き出してください。');
     } finally {
         isExporting.value = false;
     }
@@ -164,15 +153,6 @@ export async function exportConcatenatedZip(showSnackbar: SnackbarShow, filter?:
 
     isExporting.value = true;
     try {
-        // FFmpeg の仮想ファイルシステムは共有されるため、ロード完了前から export 全体を排他する
-        if (isFFmpegLoaded.value === false) {
-            showSnackbar('warning', 'FLAC エクスポートには FFmpeg の準備が必要です。');
-            await loadFFmpeg(showSnackbar);
-        }
-        if (isFFmpegLoaded.value === false) {
-            return;
-        }
-
         const effectiveFilter = filter ?? buildDefaultExportFilter();
         const zip = new JSZip();
         let exportedSpeakerCount = 0;
@@ -214,9 +194,8 @@ export async function exportConcatenatedZip(showSnackbar: SnackbarShow, filter?:
                     cursor += chunk.length;
                 }
             }
-            const renderedBlob = audioBufferToWAVBlob(concatenatedBuffer, 0, totalSamples / sampleRate);
             const outputName = `${String(speaker.order + 1).padStart(2, '0')}_${sanitizeExportFilenameStem(speaker.name, `speaker_${speaker.order + 1}`)}.flac`;
-            const flacData = await encodeWAVBlobToFLAC(renderedBlob, outputName);
+            const flacData = await encodeAudioBufferToFLAC(concatenatedBuffer, 0, totalSamples / sampleRate);
             zip.file(outputName, flacData);
         }
         if (exportedSpeakerCount === 0) {
@@ -228,7 +207,7 @@ export async function exportConcatenatedZip(showSnackbar: SnackbarShow, filter?:
         showSnackbar('success', '話者ごとに連結した音声を書き出しました。');
     } catch (error) {
         console.error('Failed to export concatenated FLAC zip:', error);
-        showSnackbar('error', '連結音声の書き出しに失敗しました。選択区間と FFmpeg のログを確認してください。');
+        showSnackbar('error', '連結音声の書き出しに失敗しました。選択範囲を確認して、もう一度書き出してください。');
     } finally {
         isExporting.value = false;
     }

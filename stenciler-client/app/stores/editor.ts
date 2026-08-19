@@ -220,15 +220,6 @@ export const isExportDialogOpen = signal(false);
 /** 前処理ダイアログ内で選択された対象ファイル */
 export const preprocessFile = signal<File | null>(null);
 
-// ***** ffmpeg.wasm のロード状態 *****
-
-/** ffmpeg.wasm のロード完了フラグ */
-export const isFFmpegLoaded = signal(false);
-
-/** ffmpeg.wasm のロード進行中フラグ */
-export const isFFmpegLoading = signal(false);
-
-
 // ***** 派生 (computed) *****
 
 /** order 順に並べた話者リスト (UI 表示順) */

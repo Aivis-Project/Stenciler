@@ -5,11 +5,8 @@ import tsconfigPaths from 'vite-tsconfig-paths';
 
 
 export default defineConfig({
-    define: {
-        'process.env': {},  // ffmpeg.wasm 由来の依存が Node.js 前提の参照を持つため空オブジェクトで受ける
-    },
     build: {
-        // ffmpeg.wasm と DAW エディタ本体は依存が大きいため、AIVM-Generator と同じく警告閾値を緩和する
+        // DAW エディタ本体は依存が大きいため、AIVM-Generator と同じく警告閾値を緩和する
         chunkSizeWarningLimit: 3 * 1024,
     },
     server: {
@@ -58,10 +55,5 @@ export default defineConfig({
         modules: {
             localsConvention: 'camelCase',
         },
-    },
-    // ffmpeg.wasm は Vite の事前バンドル対象にすると実行時解決が壊れやすい
-    // ref: https://github.com/ffmpegwasm/ffmpeg.wasm/issues/594
-    optimizeDeps: {
-        exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
     },
 });

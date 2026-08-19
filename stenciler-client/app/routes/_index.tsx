@@ -18,7 +18,6 @@ import {
     regions,
     speakers,
 } from '~/stores/editor';
-import { loadFFmpeg } from '~/utils/ffmpeg';
 import { pushHistory } from '~/utils/history';
 
 
@@ -34,12 +33,11 @@ import { pushHistory } from '~/utils/history';
 export default function Index() {
     const { show: showSnackbar } = useSnackbar();
 
-    // ***** Chromium 判定 + FFmpeg 事前ロード *****
+    // ***** Chromium 判定 *****
     useEffect(() => {
         isChromiumSupported.value = /Chrome|Chromium|Edg\//.test(navigator.userAgent)
             && /Mobile|Android|iPhone|iPad/.test(navigator.userAgent) === false;
-        void loadFFmpeg(showSnackbar);
-    }, [showSnackbar]);
+    }, []);
 
     // ***** 話者設定ダイアログ「反映」処理 *****
     const applySpeakerEdits = () => {
