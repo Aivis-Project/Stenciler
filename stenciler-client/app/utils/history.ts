@@ -36,10 +36,15 @@ export function restoreSnapshot(snapshot: HistorySnapshot): void {
 /**
  * 編集操作の直前状態をスタックに積む。
  * 操作前に必ず呼んで「いま行った操作だけ」を戻せるようにする
+ *
+ * ドラッグのようにライブ更新 (履歴を積まずに regions を直接書き換える) を挟む操作では、確定後にこの関数を引数なしで呼ぶと「変更後」の状態が積まれてしまい Undo が機能しない。
+ * 呼び出し側でドラッグ開始時に取った `snapshot()` の結果を precapturedSnapshot として渡すことで、変更前の状態を積める
+ *
+ * @param precapturedSnapshot 操作開始時点で別途 `snapshot()` を取っておいた場合に渡す (ドラッグ確定時など)
  */
-export function pushHistory(): void {
+export function pushHistory(precapturedSnapshot?: HistorySnapshot): void {
     // 80件超は古いものから捨てる (青天井に積むと長時間作業で重くなる)
-    historyUndoStack.value = [...historyUndoStack.value.slice(-80), snapshot()];
+    historyUndoStack.value = [...historyUndoStack.value.slice(-80), precapturedSnapshot ?? snapshot()];
     historyRedoStack.value = [];
     isProjectDirty.value = true;
 }

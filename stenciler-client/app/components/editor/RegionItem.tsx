@@ -12,13 +12,13 @@ import {
     selectedRegionId,
     speakers,
 } from '~/stores/editor';
-import { pushHistory } from '~/utils/history';
+import { pushHistory, snapshot } from '~/utils/history';
 import { deleteRegion, finalizeRegionOverlap, resolveSpeakerIdFromClientY, setRegionTag } from '~/utils/regions';
 import { snapSecond } from '~/utils/snapping';
 
 import styles from './RegionItem.module.scss';
 
-import type { Region } from '~/types';
+import type { HistorySnapshot, Region } from '~/types';
 
 
 type RegionItemProps = {
@@ -40,6 +40,10 @@ type RegionItemProps = {
 /** @useSignals */
 export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const isSelected = selectedRegionId.value === region.id;
+    // 自動検出のまま (未検収) のリージョンは破線ボーダー + 透過度差で見分けられるようにする
+    // trust が 'mid' / 'low' (要確認・拮抗) の場合はさらにボーダー色を警告系にして目立たせる
+    const isAutoOrigin = region.origin === 'auto';
+    const isLowTrust = isAutoOrigin === true && region.trust !== undefined && region.trust !== 'high';
     const isDragging = useRef(false);
     const dragRoleRef = useRef<'move' | 'resize-left' | 'resize-right' | null>(null);
     const dragStartXRef = useRef(0);
@@ -48,6 +52,10 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     const hasMovedRef = useRef(false);
     const contextMenu = useRef<HTMLDivElement | null>(null);
     const dragCleanupRef = useRef<(() => void) | null>(null);
+    // ドラッグ開始時点 (まだ何も変更していない状態) のスナップショット。
+    // ライブ更新は履歴を積まずに regions を直接書き換えるため、確定時にこれを Undo 側へ積む
+    // (確定後に pushHistory() を引数なしで呼ぶと「変更後」の状態が積まれ、Undo が機能しなくなる)
+    const dragSnapshotRef = useRef<HistorySnapshot | null>(null);
 
     // 右クリックメニュー (ローカル signal で開閉と座標を管理)
     const menuStateRef = useRef(signal<{ visible: boolean; x: number; y: number }>({ visible: false, x: 0, y: 0 }));
@@ -83,8 +91,10 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         cleanupDocumentDrag();
         if (hasMovedRef.current === true) {
             finalizeRegionOverlap(region.id);
-            pushHistory();
+            // ドラッグ開始時点のスナップショットを積む (現在の状態を積むと Undo で戻せない)
+            pushHistory(dragSnapshotRef.current ?? undefined);
         }
+        dragSnapshotRef.current = null;
     };
 
     const applyMoveDrag = (clientX: number, clientY: number) => {
@@ -124,6 +134,8 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         dragOriginalStartRef.current = region.startSec;
         dragOriginalEndRef.current = region.endSec;
         hasMovedRef.current = false;
+        // まだ何も変更していないこの時点の状態を保持しておき、確定時に Undo 側へ積む
+        dragSnapshotRef.current = snapshot();
         draggingCursor.value = role === 'move' ? 'grabbing' : 'ew-resize';
 
         if (role === 'move') {
@@ -182,8 +194,10 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
         (event.target as HTMLElement).releasePointerCapture?.(event.pointerId);
         draggingCursor.value = 'none';
         if (hasMovedRef.current === true) {
-            pushHistory();
+            // ドラッグ開始時点のスナップショットを積む (現在の状態を積むと Undo で戻せない)
+            pushHistory(dragSnapshotRef.current ?? undefined);
         }
+        dragSnapshotRef.current = null;
     };
 
     // ***** 右クリックメニュー *****
@@ -240,6 +254,8 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                 ].join('')}
                 className={[
                     styles['region'],
+                    isAutoOrigin === true ? styles['region--auto'] : '',
+                    isLowTrust === true ? styles['region--low-trust'] : '',
                     isSelected === true ? styles['region--selected'] : '',
                 ].join(' ')}
                 style={{
@@ -424,6 +440,10 @@ function applyLiveRegion(regionId: string, startSec: number, endSec: number, spe
             ...item,
             startSec: Number(startSec.toFixed(3)),
             endSec: Number(endSec.toFixed(3)),
+            // 移動・リサイズ・話者間移動はいずれもこの関数を通るため、ここで一括して自動検出のまま (未検収) だったリージョンを手動へ昇格させる
+            origin: 'manual' as const,
+            // 手動リージョンには確信度の概念がないため、昇格と同時に古い自動確信度を消す
+            trust: undefined,
         };
         if (speakerId !== undefined) {
             next.speakerId = speakerId;

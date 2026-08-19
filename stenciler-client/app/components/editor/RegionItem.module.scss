@@ -13,7 +13,18 @@
     border-style: solid;
     border-color: rgb(255 255 255 / 18%);
 
-    /* 選択中は強調表示 */
+    /* 自動検出のまま (未検収) のリージョンは破線ボーダー + 僅かな透過度差で見分けられるようにする */
+    &--auto {
+        border-style: dashed;
+        opacity: 0.85;
+    }
+
+    /* trust が 'mid' 以下 (要確認・拮抗) の自動提案は、ボーダー色を警告系にしてさらに弱く見せる */
+    &--low-trust {
+        border-color: rgb(251 140 0 / 70%);
+    }
+
+    /* 選択中は強調表示 (border-style は上書きしないため、選択された自動提案でも破線は残る) */
     &--selected {
         border-color: rgb(var(--color-highlight));
         box-shadow: 0 0 0 1px rgb(var(--color-highlight) / 65%);

@@ -269,6 +269,10 @@ export function buildProjectFile(): ProjectFile {
                 endSec: Number(region.endSec.toFixed(3)),
                 // タグなしリージョンは tagId: null として保存し、復元時の判定をシンプルに保つ
                 tagId: region.tagId,
+                // 出自 (手動 / 自動検出のまま) も永続化し、再度プロジェクトを開いても未検収の自動提案を見分けられるようにする
+                origin: region.origin,
+                // trust は自動検出の分割照合でのみ付与される値なので、無ければ書き出さない
+                ...(region.trust !== undefined ? { trust: region.trust } : {}),
             })),
         vadSegments: buildProjectVadSegments(),
         editorSettings: buildProjectEditorSettings(),
@@ -354,6 +358,12 @@ export function createProjectSnapshotFromFile(project: ProjectFile): HistorySnap
                     startSec: region.startSec,
                     endSec: region.endSec,
                     tagId: resolvedTagId,
+                    // 出自管理導入前の旧形式 JSON や不正値は、人間が確認済みの 'manual' として安全側に読む
+                    origin: region.origin === 'auto' ? 'auto' as const : 'manual' as const,
+                    // trust は 'high' | 'mid' | 'low' 以外の値なら無視し、undefined (手動相当) に落とす
+                    trust: region.trust === 'high' || region.trust === 'mid' || region.trust === 'low'
+                        ? region.trust
+                        : undefined,
                 };
             }),
     };

@@ -11,7 +11,7 @@ export type Body_ClusterAPI = {
     audio: string;
     /**
      * Regions
-     * 既存選択範囲 JSON
+     * 既存選択範囲 JSON (手動リージョンのみ、アンカー用)
      */
     regions: string;
     /**
@@ -19,6 +19,11 @@ export type Body_ClusterAPI = {
      * VAD 区間 JSON
      */
     vad_segments: string;
+    /**
+     * Other Speaker Id
+     * 「その他 (ガヤ・判別不能)」話者の ID。存在すれば拮抗した断片の提案先にする
+     */
+    other_speaker_id?: string | null;
 };
 
 /**
@@ -87,6 +92,11 @@ export type RegionPayload = {
      * 終了時刻
      */
     end_sec: number;
+    /**
+     * Trust
+     * 話者割当の確信度 (high / mid / low)
+     */
+    trust?: 'high' | 'mid' | 'low';
 };
 
 /**

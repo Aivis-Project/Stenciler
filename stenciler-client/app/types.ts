@@ -29,6 +29,27 @@ export type SpeakerTag = {
 export type SpeakerKind = 'normal' | 'other';
 
 /**
+ * リージョンの出自。
+ * - manual: 人間が直接ドラッグ・Push-to-talk で作成した、またはそれに準ずる検収済みリージョン
+ * - auto: 自動検出 (ClusterAPI) が提案したまま未編集のリージョン
+ *
+ * 設計意図: 自動検出のアルゴリズムを改良して再実行するたびに「これは自動のままかもしれない」と探しながら手で消す作業をなくすため、未検収の提案を機械的に判別できるようにする。
+ * 移動・リサイズ・タグ変更・話者間移動のいずれかの編集を行うと、そのリージョンは 'manual' へ昇格する (=人間が確認して手を入れた=信頼できる、という意味の昇格)
+ */
+export type RegionOrigin = 'manual' | 'auto';
+
+/**
+ * 自動検出 (ClusterAPI) の分割照合まで行った提案区間の確信度。
+ * - high: 通常の島単位割当、または分割照合で優勢話者が明確だった断片
+ * - mid: 分割照合で境界を引いたが、スコアがやや拮抗していた断片 (要確認)
+ * - low: 分割照合でも優勢話者が拮抗したまま (同時発話の可能性がある断片)
+ *
+ * 設計意図: そのまま採用してよい提案と精密な検収が必要な提案を UI 上で見分けられるようにする。
+ * 分割していない通常の提案は 'high' 扱いとし、手動リージョンにはそもそも trust を持たせない
+ */
+export type RegionTrust = 'high' | 'mid' | 'low';
+
+/**
  * 話者ひとり分の定義。
  * トラック表示・色・キー番号 (順序)・ソロ状態・種別・任意タグ群を保持する。
  */
@@ -55,6 +76,10 @@ export type Region = {
     startSec: number;
     endSec: number;
     tagId: string | null;
+    /** リージョンの出自 (手動 / 自動検出のまま)。移動・リサイズ・タグ変更・話者変更で 'manual' へ昇格する */
+    origin: RegionOrigin;
+    /** 自動検出の分割照合による確信度。手動リージョンや分割していない通常提案には付与しない */
+    trust?: RegionTrust;
 };
 
 /**
@@ -88,7 +113,8 @@ export type ProjectFile = {
     durationSec?: number;
     /** kind は種別導入前の旧形式 JSON に存在しないため optional (欠落は normal として読む) */
     speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order' | 'tags'> & { kind?: SpeakerKind }>;
-    regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec' | 'tagId'>>;
+    /** origin は出自管理導入前の旧形式 JSON に存在しないため optional (欠落は 'manual' として読む) */
+    regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec' | 'tagId'> & { origin?: RegionOrigin; trust?: RegionTrust }>;
     /** FireRedVAD の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
     vadSegments?: VADSegment[];
     /** タイムライン倍率・再生速度・スナップなどの UI 設定 */

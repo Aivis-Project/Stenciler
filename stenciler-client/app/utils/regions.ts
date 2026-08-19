@@ -40,7 +40,9 @@ export function createTagId(): string {
 export function setRegionTag(regionId: string, tagId: string | null): void {
     pushHistory();
     regions.value = regions.value.map((region) => (
-        region.id === regionId ? { ...region, tagId } : region
+        // タグ変更は編集の一種なので、自動検出のまま (未検収) だったリージョンも手動へ昇格させる
+        // (手動リージョンには確信度の概念がないため、昇格と同時に古い自動確信度も消す)
+        region.id === regionId ? { ...region, tagId, origin: 'manual', trust: undefined } : region
     ));
 }
 
@@ -70,6 +72,8 @@ export function addRegion(speakerId: string, startSec: number, endSec: number, a
         startSec: Number(normalizedStart.toFixed(3)),
         endSec: Number(normalizedEnd.toFixed(3)),
         tagId: null,
+        // ドラッグ・Push-to-talk による直接作成は常に検収済みの手動リージョンとして扱う
+        origin: 'manual',
     };
     // 同一話者の重複は不許可なので、新規優先で重なる範囲を持つ既存リージョンを除外する
     regions.value = [
@@ -205,7 +209,8 @@ export function beginPushToTalk(key: string): void {
             || !(startSec >= region.startSec && startSec <= region.endSec)
         )),
         // PTT で新規発番するリージョンは常にタグなしから始める (タグ設定は確定後に右クリックで付与)
-        { id: regionId, speakerId: speaker.id, startSec, endSec: startSec, tagId: null },
+        // Push-to-talk も人間の直接操作なので、addRegion 同様に手動リージョンとして作る
+        { id: regionId, speakerId: speaker.id, startSec, endSec: startSec, tagId: null, origin: 'manual' },
     ];
     activeKeyRegions.value = {
         ...activeKeyRegions.value,

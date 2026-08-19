@@ -70,13 +70,25 @@ export const preprocessApi = <ThrowOnError extends boolean = true>(options: Opti
 
 /**
  * Clusterapi
- * anime-speaker-embedding VA 版で話者ごとの自動選択範囲を提案します。<br>
- * 各話者には最低1つの手動選択範囲が必要です。
+ * anime-speaker-embedding VA 版 + アンカー誘導型 AHC で話者ごとの自動選択範囲を提案します。<br>
+ * 各話者には最低1つの手動選択範囲 (アンカー) が必要です。
+ *
+ * アルゴリズム:<br>
+ * 1. 全 VAD セグメントの埋め込みを抽出<br>
+ * 2. AHC (average linkage / cosine 距離 / distance_threshold=0.65) で島にまとめる<br>
+ * 3. 各島の代表 (mean + L2 normalize) と話者アンカーの最大 cosine で割当先を決定<br>
+ * 4. 閾値 (0.40) 未満の島は提案対象から外す (人間が後で手動で拾える)<br>
+ * 5. 割当スコアが拮抗、またはセグメントが長尺な場合はスライド窓照合で分割し、
+ * 断片ごとに確信度 (trust) を付けて提案する (`_SplitSegmentBySlidingMatch`)<br>
+ *
+ * この手法により、同一話者の異なる演技トーンが分散して別話者に飛ぶことを防ぎ、
+ * ユーザーが置いた少数アンカーから「同じ話者のもっと広い演技幅」を発見できます。
  *
  * Args:
  * audio (UploadFile): 音声ファイル
- * regions (str): 既存選択範囲 JSON
+ * regions (str): 既存選択範囲 JSON (= ユーザーアンカー、手動リージョンのみ)
  * vad_segments (str): VAD 区間 JSON
+ * other_speaker_id (str | None): 「その他」話者の ID (存在すれば分割で拮抗したままの断片の逃がし先)
  *
  * Returns:
  * ClusterResponse: 話者ごとの自動提案区間
