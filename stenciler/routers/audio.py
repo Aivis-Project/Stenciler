@@ -458,10 +458,6 @@ async def ClusterAPI(
     audio: Annotated[UploadFile, File(description='クラスタリング対象の音声ファイル')],
     regions: Annotated[str, Form(description='既存選択範囲 JSON (手動リージョンのみ、アンカー用)')],
     vad_segments: Annotated[str, Form(description='VAD 区間 JSON')],
-    other_speaker_id: Annotated[
-        str | None,
-        Form(description='「その他 (ガヤ・判別不能)」話者の ID。存在すれば拮抗した断片の提案先にする'),
-    ] = None,
 ) -> ClusterResponse:
     """
     anime-speaker-embedding VA 版 + アンカー誘導型 AHC で話者ごとの自動選択範囲を提案します。<br>
@@ -472,7 +468,6 @@ async def ClusterAPI(
         audio (UploadFile): 音声ファイル
         regions (str): 既存選択範囲 JSON (= ユーザーアンカー、手動リージョンのみ)
         vad_segments (str): VAD 区間 JSON
-        other_speaker_id (str | None): 「その他」話者の ID (存在すれば分割で拮抗したままの断片の逃がし先)
 
     Returns:
         ClusterResponse: 話者ごとの自動提案区間
@@ -491,9 +486,7 @@ async def ClusterAPI(
         waveform, sample_rate = _ReadAudioFile(audio)
         decision_audio = _ResampleForModel(waveform, sample_rate)
 
-        regions_by_speaker = SpeakerClustering.propose_regions(
-            decision_audio, region_payloads, vad_payloads, other_speaker_id
-        )
+        regions_by_speaker = SpeakerClustering.propose_regions(decision_audio, region_payloads, vad_payloads)
         return ClusterResponse(regions_by_speaker=regions_by_speaker)
     except HTTPException:
         raise

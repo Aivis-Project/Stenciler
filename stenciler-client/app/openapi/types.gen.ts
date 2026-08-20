@@ -19,11 +19,6 @@ export type Body_ClusterAPI = {
      * VAD 区間 JSON
      */
     vad_segments: string;
-    /**
-     * Other Speaker Id
-     * 「その他 (ガヤ・判別不能)」話者の ID。存在すれば拮抗した断片の提案先にする
-     */
-    other_speaker_id?: string | null;
 };
 
 /**
@@ -226,5 +221,5 @@ export type ClusterApiResponses = {
 export type ClusterApiResponse = ClusterApiResponses[keyof ClusterApiResponses];
 
 export type ClientOptions = {
-    baseURL: 'http://localhost:10401' | (string & {});
+    baseURL: 'http://localhost:10402' | (string & {});
 };

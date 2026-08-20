@@ -129,7 +129,6 @@ class SpeakerClustering:
         decision_audio: NDArray[np.float32],
         anchor_regions: list[RegionPayload],
         vad_segments: list[VADSegment],
-        other_speaker_id: str | None,
     ) -> dict[str, list[RegionPayload]]:
         """
         話者ごとの自動選択範囲を提案する。
@@ -142,7 +141,6 @@ class SpeakerClustering:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             anchor_regions (list[RegionPayload]): 話者ごとの手動アンカー (既存の選択範囲)
             vad_segments (list[VADSegment]): 発話区間一覧
-            other_speaker_id (str | None): 「その他」話者の ID。指定があれば、どの話者にも十分似ていないと判定された断片の提案先にする
 
         Returns:
             dict[str, list[RegionPayload]]: 話者 ID ごとの提案区間
@@ -156,10 +154,6 @@ class SpeakerClustering:
             raise ValueError('自動検出に使える選択範囲がありません。')
 
         regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in anchors_by_speaker}
-        # 「その他」話者は手動アンカーを持たないことが多く anchors_by_speaker に現れないため、
-        # 分割照合で判定不能になった断片を提案できるよう、ここで明示的に受け皿を用意しておく
-        if other_speaker_id is not None:
-            regions_by_speaker.setdefault(other_speaker_id, [])
 
         valid_segments = [segment for segment in vad_segments if segment.end_sec > segment.start_sec]
         if len(valid_segments) == 0:
@@ -213,19 +207,11 @@ class SpeakerClustering:
                 )
                 for fragment in fragments:
                     if fragment.speaker_id is None:
-                        # unknown 状態 (どの話者にも十分似ていない) は、ガヤ用話者があればそちらへ逃がす
-                        if other_speaker_id is not None:
-                            regions_by_speaker[other_speaker_id].append(
-                                RegionPayload(
-                                    speaker_id=other_speaker_id,
-                                    start_sec=fragment.start_sec,
-                                    end_sec=fragment.end_sec,
-                                    trust='low',
-                                )
-                            )
-                            assigned_count += 1
-                        else:
-                            rejected_count += 1
+                        # unknown 状態 (どの話者にも十分似ていない) の断片は提案しない。
+                        # 「その他 (ガヤ)」トラックは人間が聞いて判別不能と判断した音声の置き場であり、
+                        # 照合ノイズやアンカー不足という機械側の都合で判定できなかっただけの断片を
+                        # 流し込むと、トラックの意味とオーバーラップ判定の正しさを汚染してしまう
+                        rejected_count += 1
                         continue
                     regions_by_speaker[fragment.speaker_id].append(
                         RegionPayload(
