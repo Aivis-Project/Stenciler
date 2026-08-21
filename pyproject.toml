@@ -16,18 +16,23 @@ dependencies = [
     "uvicorn[standard]",
     "uvloop; sys_platform != 'win32'",
     # PyTorch 関連
-    ## PyTorch のバリアントは tool.uv.sources で torch / torchaudio のソース指定で固定している
-    "torch>=2.9.1,<2.10.0",
-    "torchaudio>=2.9.1,<2.10.0",
-    # torchcodec 0.11.0 は .so が CUDA ランタイムに直リンクされており、
-    # CUDA ライブラリが LD_LIBRARY_PATH にないと音声デコードすらできなくなるバグがある (pytorch/torchcodec#1309)
-    ## torchaudio 2.9 が torchcodec をデフォルトバックエンドとして使うため、torchaudio.save/load に影響する
-    ## 0.9.1 は CUDA 非依存で正常に動作するためこのバージョンに固定する
-    "torchcodec>=0.9.1,<0.10.0",
-    # ONNX Runtime 関連
-    "onnxruntime<1.27.0; (sys_platform != 'linux' or platform_machine != 'x86_64') and sys_platform != 'win32'",
-    "onnxruntime-directml<1.27.0; sys_platform == 'win32'",
-    "onnxruntime-gpu<1.27.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch>=2.12.1,<2.13.0",
+    ## torchaudio は最終リリースである 2.11.x に固定する (anime-speaker-embedding -> speechbrain が依存)
+    "torchaudio>=2.11.0,<2.12.0",
+    ## torchcodec は現状コードでは torchaudio.load/save() を呼んでいないため不要だが、念のため互換性のあるバージョンを追加
+    "torchcodec>=0.16.0,<0.17.0",
+    # OS に応じて適切な ONNX Runtime プラグインをインストール
+    ## onnxruntime (CPU): onnxruntime-directml / onnxruntime-gpu 非対応の環境すべて
+    ## macOS x64 のみ、Intel Mac に対応する最終バージョンである onnxruntime==1.23.2 に固定
+    "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    ## macOS arm64 / Linux aarch64 は Intel Mac 向け wheel の無い 1.24 以降を使う
+    ## (universal lock により 1.23.2 側に固定されるのを防ぐ)
+    "onnxruntime>=1.24.0,<2.0.0; (sys_platform == 'darwin' and platform_machine != 'x86_64') or (sys_platform == 'linux' and platform_machine != 'x86_64')",
+    ## onnxruntime (DirectML): Windows のみ
+    "onnxruntime-directml>=1.24.0,<2.0.0; sys_platform == 'win32'",
+    ## onnxruntime (GPU): Linux x64 のみ
+    ## CUDA 13.0 ビルドへ切り替わった 1.27.0 以降を使い、PyTorch と同じ CUDA メジャーバージョンに統一する
+    "onnxruntime-gpu>=1.27.0,<1.30.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
     # 開発関連ツール
     ## 比較的サイズが小さいため本体に含める
     "coverage[toml]>=6.5",
@@ -48,20 +53,21 @@ format = "ruff format ."
 typecheck = "pyright"
 
 [tool.uv.sources]
-# torch / torchaudio のソース指定
-# Windows x64・Linux x64: CUDA 12.8 版
-# macOS・その他: PyPI から CPU 版
+# torch / torchaudio / torchcodec のソース指定
+# Windows x64・Linux x64: CUDA 13.0 版 / macOS・その他: PyPI から CPU 版
 torch = [
-    { index = "pytorch-cu128", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or sys_platform == 'win32'" },
+    { index = "pytorch-cu130", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')" },
 ]
 torchaudio = [
-    { index = "pytorch-cu128", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or sys_platform == 'win32'" },
+    { index = "pytorch-cu130", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')" },
+]
+torchcodec = [
+    { index = "pytorch-cu130", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')" },
 ]
 
-# PyTorch の CUDA 12.8 版のパッケージインデックス
 [[tool.uv.index]]
-name = "pytorch-cu128"
-url = "https://download.pytorch.org/whl/cu128"
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.ruff]
