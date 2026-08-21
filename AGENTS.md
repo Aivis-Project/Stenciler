@@ -64,13 +64,10 @@
 ## プロジェクト概要
 
 Stenciler は、音声ファイルに対して話者ごとの発話区間を DAW 風 UI でマスクアノテーションするための Web ツール。
-主な用途は長尺音声からの話者別発話区間マスクデータ作成および学習用音声の切り出しである。
 
 - **フロントエンド** (`stenciler-client/`): TypeScript + Remix v2 (CSR のみ) + HeroUI + Tailwind CSS + SCSS + `@preact/signals-react`
 - **バックエンド** (`stenciler/`): Python 3.13 + FastAPI + Uvicorn
 - パッケージ管理はフロント (`stenciler-client/`) が yarn、バックエンドが uv
-
-将来のライブラリ利用や周辺ツールとの連携を見据え、フォルダ構成・技術スタック・基盤コードを統一した設計にしている。
 
 ---
 

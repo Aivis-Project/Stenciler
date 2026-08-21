@@ -1,5 +1,5 @@
 {
-    "name": "Stenciler",
+    "name": "stenciler-client",
     "private": true,
     "type": "module",
     "scripts": {
