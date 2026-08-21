@@ -1,26 +1,21 @@
 from __future__ import annotations
 
 import json
-from functools import lru_cache
-from io import BytesIO
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 
-import librosa
 import numpy as np
-import pyloudnorm as pyln
-import soundfile as sf
-import torch
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
-from fireredvad import FireRedVad, FireRedVadConfig
-from huggingface_hub import snapshot_download
 from numpy.typing import NDArray
 from pydantic import ValidationError
 
 from stenciler import logging
 from stenciler.schemas import ClusterResponse, RegionPayload, VADSegment
+from stenciler.utils.audio_io import AudioIO
 from stenciler.utils.clustering import SpeakerClustering
+from stenciler.utils.audio_preprocessing import AudioPreprocessing
+from stenciler.utils.vad import VoiceActivityDetection
 
 
 router = APIRouter(
@@ -28,18 +23,8 @@ router = APIRouter(
     prefix='/api',
 )
 
-FIREREDVAD_REPO_ID = 'FireRedTeam/FireRedVAD'
-FIREREDVAD_SAMPLE_RATE = 16000
-TARGET_LOUDNESS_LUFS = -23.0
-# VAD で検出した無音 (発話と発話の間) が以下以上なら短縮対象にする
-## 設計意図: 2.5秒以上の無音は冗長で、エディタ上で再生やシークを繰り返す際の作業負荷が高いため短縮する
-LONG_SILENCE_THRESHOLD_SECONDS = 2.5
-# 短縮後に残す無音の合計秒数 (中間から削り、左右にバランスして残す)
-## 設計意図: 完全に0秒に詰めると話者交代の間が突然になり聞き取りづらいので2.0秒残す
-TRIMMED_SILENCE_SECONDS = 2.0
 
-
-def _ReadAudioFile(audio_file: UploadFile) -> tuple[NDArray[np.float32], int]:
+def _ReadUploadedAudio(audio_file: UploadFile) -> tuple[NDArray[np.float32], int]:
     """
     アップロードされた音声ファイルを mono float32 として読み込む。
 
@@ -51,253 +36,16 @@ def _ReadAudioFile(audio_file: UploadFile) -> tuple[NDArray[np.float32], int]:
     """
 
     # FastAPI の UploadFile はファイル名だけでは入力形式を保証できないため、
-    # `soundfile` に実データを渡して libsndfile 側で形式判定させる
+    # 生バイト列を `AudioIO` に渡して libsndfile 側で形式判定させる
     audio_bytes = audio_file.file.read()
-    if len(audio_bytes) == 0:
-        logging.warning('Audio file is empty.')
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail='音声ファイルが空です。',
-        )
-
     try:
-        audio_data, sample_rate = sf.read(BytesIO(audio_bytes), dtype='float32', always_2d=True)
-    except Exception as ex:
-        logging.warning('Audio file could not be decoded:', exc_info=ex)
+        return AudioIO.read_mono_from_bytes(audio_bytes)
+    except ValueError as ex:
+        logging.warning('Audio file could not be read:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail='音声ファイルを読み込めませんでした。FLAC / WAV / MP3 の音声ファイルを選択してください。',
+            detail=str(ex),
         ) from ex
-
-    # Stenciler は話者区間マスクが目的なので、複数チャンネル入力は平均して同じ時間軸へ落とす
-    ## チャンネル別編集を許すとマスクの意味が曖昧になるため、サーバー API は常に mono を返す
-    mono_audio = np.mean(audio_data, axis=1).astype(np.float32)
-    return mono_audio, int(sample_rate)
-
-
-def _ResampleForModel(audio: NDArray[np.float32], sample_rate: int) -> NDArray[np.float32]:
-    """
-    推論モデル用に 16kHz mono float32 へ変換する。
-
-    Args:
-        audio (NDArray[np.float32]): 入力音声
-        sample_rate (int): 入力サンプリング周波数
-
-    Returns:
-        NDArray[np.float32]: 16kHz 音声
-    """
-
-    # FireRedVAD と anime-speaker-embedding は 16kHz 前提なので、入口で必ず揃える
-    if sample_rate == FIREREDVAD_SAMPLE_RATE:
-        return audio.astype(np.float32)
-
-    resampled_audio = librosa.resample(
-        audio,
-        orig_sr=sample_rate,
-        target_sr=FIREREDVAD_SAMPLE_RATE,
-    )
-    return resampled_audio.astype(np.float32)
-
-
-@lru_cache(maxsize=1)
-def _ResolveFireRedVADModelDir() -> Path:
-    """
-    Hugging Face から FireRedVAD の VAD 重みディレクトリを取得する。
-
-    Returns:
-        Path: `cmvn.ark` と `model.pth.tar` を含む VAD ディレクトリ
-    """
-
-    # FireRedVAD の PyPI パッケージは推論コードのみなので、公式 HF リポジトリから重みを取得する
-    ## 失敗時に別の VAD へ切り替えるとアノテーション基準が変わるため、取得エラーはそのまま API エラーにする
-    snapshot_path = Path(
-        snapshot_download(
-            repo_id=FIREREDVAD_REPO_ID,
-            allow_patterns=['VAD/*', 'config.yaml', 'README.md'],
-        )
-    )
-    model_dir = snapshot_path / 'VAD'
-
-    # `from_pretrained()` が必要とするファイルを明示確認し、欠損時は原因を隠さず落とす
-    if (model_dir / 'cmvn.ark').exists() is False or (model_dir / 'model.pth.tar').exists() is False:
-        raise FileNotFoundError(f'FireRedVAD model files were not found. model_dir: {model_dir}')
-
-    return model_dir
-
-
-@lru_cache(maxsize=1)
-def _CreateFireRedVAD() -> FireRedVad:
-    """
-    FireRedVAD の推論器を初期化する。
-
-    Returns:
-        FireRedVad: 初期化済みの FireRedVAD 推論器
-    """
-
-    model_dir = _ResolveFireRedVADModelDir()
-
-    # GPU が利用可能な環境では FireRedVAD の公式実装にそのまま任せる
-    ## CPU 環境でも同じモデルを使い、軽量な代替 VAD へ切り替えない
-    config = FireRedVadConfig(
-        use_gpu=torch.cuda.is_available(),
-        speech_threshold=0.4,
-        min_speech_frame=12,
-        min_silence_frame=10,
-        merge_silence_frame=0,
-    )
-    return FireRedVad.from_pretrained(str(model_dir), config)
-
-
-def _RunFireRedVAD(audio: NDArray[np.float32], sample_rate: int) -> list[VADSegment]:
-    """
-    FireRedVAD で発話区間を検出する。
-
-    Args:
-        audio (NDArray[np.float32]): mono 音声
-        sample_rate (int): 入力サンプリング周波数
-
-    Returns:
-        list[VADSegment]: 発話区間一覧
-    """
-
-    decision_audio = _ResampleForModel(audio, sample_rate)
-
-    # FireRedVAD の研究実装に合わせ、16kHz float32 を int16 PCM 相当に変換して渡す
-    int16_audio = np.clip(decision_audio, -1.0, 1.0)
-    int16_audio = (int16_audio * 32767.0).astype(np.int16)
-
-    vad = _CreateFireRedVAD()
-    result, _probs = vad.detect(int16_audio)
-    payload = cast(dict[str, Any], result)
-    timestamps = cast(list[tuple[float, float]], payload['timestamps'])
-
-    segments = [
-        VADSegment(
-            start_sec=float(start_sec),
-            end_sec=float(end_sec),
-            confidence=1.0,
-        )
-        for start_sec, end_sec in timestamps
-        if float(end_sec) > float(start_sec)
-    ]
-    logging.info(f'VAD completed. backend: fireredvad, segments: {len(segments)}')
-    return segments
-
-
-def _NormalizeLoudness(audio: NDArray[np.float32], sample_rate: int) -> NDArray[np.float32]:
-    """
-    pyln で LUFS ベースのラウドネスノーマライズを行う。
-
-    Args:
-        audio (NDArray[np.float32]): mono 音声
-        sample_rate (int): サンプリング周波数
-
-    Returns:
-        NDArray[np.float32]: ノーマライズ済み音声
-    """
-
-    meter = pyln.Meter(sample_rate)
-    loudness = meter.integrated_loudness(audio)
-
-    # 完全無音に近い入力は LUFS が非有限値になりうるため、前処理不能な入力として明示的に拒否する
-    if np.isfinite(loudness) is False:
-        logging.warning('Audio loudness is not finite. The uploaded audio is likely silent.')
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail='音声がほぼ無音のため処理できません。',
-        )
-
-    normalized_audio = pyln.normalize.loudness(audio, loudness, TARGET_LOUDNESS_LUFS)
-    return np.clip(normalized_audio, -1.0, 1.0).astype(np.float32)
-
-
-def _TrimLongSilences(
-    audio: NDArray[np.float32],
-    sample_rate: int,
-    segments: list[VADSegment],
-) -> NDArray[np.float32]:
-    """
-    2.5秒以上の無音を2.0秒へ短縮する。中間からのみ削り、左右の余韻は必ず残す。
-
-    Args:
-        audio (NDArray[np.float32]): mono 音声
-        sample_rate (int): サンプリング周波数
-        segments (list[VADSegment]): FireRedVAD の発話区間
-
-    Returns:
-        NDArray[np.float32]: 長い無音を短縮した音声
-    """
-
-    # 発話区間がない場合は切り詰め基準がないため、ノーマライズだけ行った音声を返す
-    if len(segments) == 0:
-        return audio
-
-    keep_ranges: list[tuple[float, float]] = []
-    cursor_sec = 0.0
-    duration_sec = len(audio) / sample_rate
-
-    def append_gap(gap_start_sec: float, gap_end_sec: float) -> None:
-        """
-        VAD で検出された無音区間 (発話間ギャップ) を、ルールに従って keep_ranges に追加する。
-        """
-
-        gap_duration_sec = gap_end_sec - gap_start_sec
-        # 閾値未満ならそのまま全部残す (短い間は文脈として重要)
-        if gap_duration_sec < LONG_SILENCE_THRESHOLD_SECONDS:
-            keep_ranges.append((gap_start_sec, gap_end_sec))
-            return
-
-        # 長い無音は「中間から」だけ削って2.0秒に縮める
-        ## 設計意図: VAD で検出されきれてない余韻があるかもしれないので、
-        ## 境界をバッサリ切って人工無音を挟むのは NG。中間から削れば左右の余韻が必ず温存される
-        # 例: 10秒無音 → 中間から 8秒削る → 左 1.0秒 + 右 1.0秒 =2.0秒残る
-        # 残したい合計は TRIMMED_SILENCE_SECONDS (2.0秒) なので、左右にそれぞれ 1.0秒ずつ残す
-        keep_each_side_sec = TRIMMED_SILENCE_SECONDS / 2.0
-        keep_ranges.append((gap_start_sec, gap_start_sec + keep_each_side_sec))
-        keep_ranges.append((gap_end_sec - keep_each_side_sec, gap_end_sec))
-
-    for segment in sorted(segments, key=lambda item: item.start_sec):
-        # ひとつ前の発話末尾 (cursor) から今回の発話頭までを「無音区間」として扱う
-        gap_start_sec = cursor_sec
-        gap_end_sec = max(min(segment.start_sec, duration_sec), gap_start_sec)
-        append_gap(gap_start_sec, gap_end_sec)
-
-        # 発話本体は無条件にそのまま残す
-        keep_ranges.append((max(segment.start_sec, 0.0), min(segment.end_sec, duration_sec)))
-        cursor_sec = max(cursor_sec, segment.end_sec)
-
-    # 最終発話以降の末尾余白も同じ規則で扱う
-    if cursor_sec < duration_sec:
-        append_gap(cursor_sec, duration_sec)
-
-    chunks: list[NDArray[np.float32]] = []
-    for start_sec, end_sec in keep_ranges:
-        start_index = max(0, round(start_sec * sample_rate))
-        end_index = min(len(audio), round(end_sec * sample_rate))
-        if end_index > start_index:
-            chunks.append(audio[start_index:end_index])
-
-    if len(chunks) == 0:
-        return audio
-
-    return np.concatenate(chunks).astype(np.float32)
-
-
-def _EncodeFLAC(audio: NDArray[np.float32], sample_rate: int) -> bytes:
-    """
-    mono float32 音声を FLAC にエンコードする。
-
-    Args:
-        audio (NDArray[np.float32]): mono 音声
-        sample_rate (int): サンプリング周波数
-
-    Returns:
-        bytes: FLAC バイト列
-    """
-
-    output = BytesIO()
-    sf.write(output, audio, sample_rate, format='FLAC')
-    return output.getvalue()
 
 
 def _ParseJSONForm(value: str, label: str) -> Any:
@@ -371,28 +119,26 @@ def _BuildSafeOutputFilename(filename: str | None) -> str:
     return f'{safe_stem}_preprocessed.flac'
 
 
-@router.post('/vad', response_model=list[VADSegment])
+@router.post(
+    '/vad',
+    summary='発話区間を検出する',
+    response_model=list[VADSegment],
+)
 async def VADAPI(
     audio: Annotated[UploadFile, File(description='発話区間を検出する音声ファイル')],
 ) -> list[VADSegment]:
     """
-    FireRedVAD で発話区間を検出します。<br>
-    FireRedVAD の公式 Hugging Face 重みを使用し、別方式へのフォールバックは行いません。
-
-    Args:
-        audio (UploadFile): 音声ファイル
-
-    Returns:
-        list[VADSegment]: 発話区間一覧
+    **アップロードされた音声ファイルから発話区間を検出します。**<br>
+    各区間の開始・終了時刻 (秒) と信頼度を返します。
     """
 
     try:
-        waveform, sample_rate = _ReadAudioFile(audio)
-        return _RunFireRedVAD(waveform, sample_rate)
+        waveform, sample_rate = _ReadUploadedAudio(audio)
+        return VoiceActivityDetection.detect_segments(waveform, sample_rate)
     except HTTPException:
         raise
     except Exception as ex:
-        logging.error('Failed to run FireRedVAD:', exc_info=ex)
+        logging.error('[VADAPI] Failed to run FireRedVAD:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail='FireRedVAD の実行に失敗しました。',
@@ -401,6 +147,7 @@ async def VADAPI(
 
 @router.post(
     '/preprocess',
+    summary='音声を前処理して FLAC を返す',
     response_class=Response,
     responses={
         status.HTTP_200_OK: {
@@ -420,23 +167,23 @@ async def PreprocessAPI(
     audio: Annotated[UploadFile, File(description='前処理する音声ファイル')],
 ) -> Response:
     """
-    FireRedVAD と pyln で音声を前処理し、FLAC として返します。<br>
-    2.5秒以上の無音は中間からのみ削って2.0秒に短縮し、以後のアノテーション対象音声として扱います。<br>
-    VAD で拾えない余韻を温存するため、無音区間の左右1.0秒ずつは必ず残します。
-
-    Args:
-        audio (UploadFile): 音声ファイル
-
-    Returns:
-        Response: 前処理済み FLAC
+    **音声ファイルをアノテーション用に前処理し、FLAC 形式で返します。**<br>
+    発話区間の検出、LUFS ベースのラウドネス正規化、長い無音区間の短縮を行います。
     """
 
     try:
-        waveform, sample_rate = _ReadAudioFile(audio)
-        vad_segments = _RunFireRedVAD(waveform, sample_rate)
-        normalized_audio = _NormalizeLoudness(waveform, sample_rate)
-        trimmed_audio = _TrimLongSilences(normalized_audio, sample_rate, vad_segments)
-        flac_bytes = _EncodeFLAC(trimmed_audio, sample_rate)
+        waveform, sample_rate = _ReadUploadedAudio(audio)
+        vad_segments = VoiceActivityDetection.detect_segments(waveform, sample_rate)
+        try:
+            normalized_audio = AudioPreprocessing.normalize_loudness(waveform, sample_rate)
+        except ValueError as ex:
+            logging.warning('[PreprocessAPI] Audio loudness is not finite. The uploaded audio is likely silent.')
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(ex),
+            ) from ex
+        trimmed_audio = AudioPreprocessing.trim_long_silences(normalized_audio, sample_rate, vad_segments)
+        flac_bytes = AudioIO.encode_flac(trimmed_audio, sample_rate)
         output_name = _BuildSafeOutputFilename(audio.filename)
         return Response(
             content=flac_bytes,
@@ -446,31 +193,26 @@ async def PreprocessAPI(
     except HTTPException:
         raise
     except Exception as ex:
-        logging.error('Failed to preprocess audio:', exc_info=ex)
+        logging.error('[PreprocessAPI] Failed to preprocess audio:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail='音声の前処理に失敗しました。',
         ) from ex
 
 
-@router.post('/cluster', response_model=ClusterResponse)
+@router.post(
+    '/cluster',
+    summary='話者ごとの自動選択範囲を提案する',
+    response_model=ClusterResponse,
+)
 async def ClusterAPI(
     audio: Annotated[UploadFile, File(description='クラスタリング対象の音声ファイル')],
     regions: Annotated[str, Form(description='既存選択範囲 JSON (手動リージョンのみ、アンカー用)')],
     vad_segments: Annotated[str, Form(description='VAD 区間 JSON')],
 ) -> ClusterResponse:
     """
-    anime-speaker-embedding VA 版 + アンカー誘導型 AHC で話者ごとの自動選択範囲を提案します。<br>
-    各話者には最低1つの手動選択範囲 (アンカー) が必要です。<br>
-    アルゴリズムの詳細は `SpeakerClustering.propose_regions` を参照してください。
-
-    Args:
-        audio (UploadFile): 音声ファイル
-        regions (str): 既存選択範囲 JSON (= ユーザーアンカー、手動リージョンのみ)
-        vad_segments (str): VAD 区間 JSON
-
-    Returns:
-        ClusterResponse: 話者ごとの自動提案区間
+    **話者ごとの自動選択範囲を提案します。**<br>
+    各話者に最低1つの手動選択範囲 (アンカー) を指定し、VAD 区間とあわせて送信してください。
     """
 
     try:
@@ -483,28 +225,28 @@ async def ClusterAPI(
                 detail='自動検出には各話者のアンカーになる選択範囲が必要です。',
             )
 
-        waveform, sample_rate = _ReadAudioFile(audio)
-        decision_audio = _ResampleForModel(waveform, sample_rate)
+        waveform, sample_rate = _ReadUploadedAudio(audio)
+        decision_audio = AudioIO.resample_for_model(waveform, sample_rate)
 
         regions_by_speaker = SpeakerClustering.propose_regions(decision_audio, region_payloads, vad_payloads)
         return ClusterResponse(regions_by_speaker=regions_by_speaker)
     except HTTPException:
         raise
     except ValidationError as ex:
-        logging.warning('Invalid cluster payload:', exc_info=ex)
+        logging.warning('[ClusterAPI] Invalid cluster payload:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail='自動検出に渡された選択範囲または VAD 区間の形式が不正です。',
         ) from ex
     except ValueError as ex:
         # pydantic の ValidationError は ValueError のサブクラスなので、この節は SpeakerClustering.propose_regions が明示的に送出した「アンカーが1件もない」を捉える
-        logging.warning('Cluster request has no usable anchors:', exc_info=ex)
+        logging.warning('[ClusterAPI] Cluster request has no usable anchors:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(ex),
         ) from ex
     except Exception as ex:
-        logging.error('Failed to cluster speech segments:', exc_info=ex)
+        logging.error('[ClusterAPI] Failed to cluster speech segments:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail='話者の自動検出に失敗しました。',
