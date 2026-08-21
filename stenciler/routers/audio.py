@@ -19,8 +19,8 @@ from numpy.typing import NDArray
 from pydantic import ValidationError
 
 from stenciler import logging
-from stenciler.clustering import SpeakerClustering
 from stenciler.schemas import ClusterResponse, RegionPayload, VADSegment
+from stenciler.utils.clustering import SpeakerClustering
 
 
 router = APIRouter(
