@@ -12,6 +12,7 @@ dependencies = [
     "pyloudnorm",
     "python-multipart>=0.0.32",
     "soundfile",
+    "typer>=0.27.1",
     "umap-learn",
     "uvicorn[standard]",
     "uvloop; sys_platform != 'win32'",
