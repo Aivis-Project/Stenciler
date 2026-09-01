@@ -1,5 +1,5 @@
 import { Icon } from '@iconify-icon/react';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import { isRegionContextMenuOpen, regions, selectedRegionIds, speakers } from '~/stores/editor';
 import { deleteSelectedRegions, setRegionTag, setRegionsTag } from '~/utils/regions';
@@ -28,6 +28,7 @@ type SelectionContextMenuProps = {
  */
 /** @useSignals */
 export default function SelectionContextMenu({ x, y, onClose, anchorRegion }: SelectionContextMenuProps) {
+    const menuRef = useRef<HTMLDivElement | null>(null);
     const selectedIds = selectedRegionIds.value;
     const selectedCount = selectedIds.size;
     const isBulk = selectedCount > 1;
@@ -70,6 +71,31 @@ export default function SelectionContextMenu({ x, y, onClose, anchorRegion }: Se
         ? bulkTags.length > 0 && bulkTagSpeakerId !== null
         : singleTags.length > 0 && singleRegion !== undefined;
 
+    useLayoutEffect(() => {
+        const menu = menuRef.current;
+        if (menu === null) {
+            return;
+        }
+        const VIEWPORT_MARGIN_PX = 8;
+        // メニュー実寸を基準に右端と下端を補正し、右クリック位置にかかわらず全項目へアクセスできる配置にする
+        const updatePosition = () => {
+            menu.style.visibility = 'visible';
+            // 縦スクロールバーの出現で幅が変わる環境でも余白を維持できるよう、配置後の実寸でもう一度補正する
+            for (let passIndex = 0; passIndex < 2; passIndex += 1) {
+                const menuRect = menu.getBoundingClientRect();
+                const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - menuRect.width - VIEWPORT_MARGIN_PX);
+                const maxTop = Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - menuRect.height - VIEWPORT_MARGIN_PX);
+                const clampedLeft = Math.min(Math.max(VIEWPORT_MARGIN_PX, x), maxLeft);
+                const clampedTop = Math.min(Math.max(VIEWPORT_MARGIN_PX, y), maxTop);
+                // React が入力座標の left / top を再適用しても補正を維持できるよう、差分は transform に分離する
+                menu.style.transform = `translate(${clampedLeft - x}px, ${clampedTop - y}px)`;
+            }
+        };
+        updatePosition();
+        window.addEventListener('resize', updatePosition);
+        return () => window.removeEventListener('resize', updatePosition);
+    }, [x, y]);
+
     const handleDelete = () => {
         deleteSelectedRegions();
         closeMenu();
@@ -106,8 +132,9 @@ export default function SelectionContextMenu({ x, y, onClose, anchorRegion }: Se
                 }}
             />
             <div
+                ref={menuRef}
                 className={styles['region-context-menu']}
-                style={{ left: x, top: y }}
+                style={{ left: x, top: y, visibility: 'hidden' }}
                 role="menu"
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}

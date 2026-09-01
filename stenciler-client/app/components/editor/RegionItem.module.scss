@@ -116,7 +116,9 @@
     position: fixed;
     z-index: 101;
     min-width: 180px;
+    max-height: calc(100vh - 16px);
     border-radius: 8px;
+    overflow-y: auto;
     background-color: rgb(var(--background-light));
     border: 1px solid rgb(var(--color-border));
     box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
