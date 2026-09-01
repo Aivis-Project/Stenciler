@@ -1,3 +1,4 @@
+import { effect } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import {
@@ -20,12 +21,12 @@ type WaveformProps = {
 
 /**
  * 単一トラックの波形を Canvas に描画するコンポーネント。
- *
  * 設計:
  *  - Canvas は viewport 幅ぶんだけ用意して、`left: scrollLeft` で水平方向に「親 div の中で」追従させる。
  *    トラックコンテナ自体は `timelineWidth` の幅を持つので、画面を超えた領域はスクロールで露出する。
  *  - 描画範囲は「現在の scrollLeft から viewport 幅ぶん」だけにし、毎フレーム全幅を走らせない。
- *  - 再描画トリガーは依存値の signal を hot path で読むことで成立させる (signals-react-transform が自動最適化)
+ *  - スクロール座標は低レベルの `effect()` で購読し、React コンポーネントの再評価を介さず Canvas へ反映する。
+ *  - 同じ描画フレーム内の座標変更は `requestAnimationFrame()` でまとめ、最後のスクロール位置だけを描く。
  *  - playhead は描かない (上位の `<PlayheadOverlay>` が rAF で別途動かす)。
  */
 /** @useSignals */
@@ -36,7 +37,6 @@ export default function Waveform({ speakerId }: WaveformProps) {
     const buffer = audioBufferSignal.value;
     const speakerColor = speakers.value.find((item) => item.id === speakerId)?.color ?? '#41A2EC';
     const pps = pixelsPerSecond.value;
-    const scrollX = scrollLeft.value;
     const segments = vadSegments.value;
     const canvasWidth = timelineCanvasWidth.value;
     const height = trackHeight.value;
@@ -48,25 +48,42 @@ export default function Waveform({ speakerId }: WaveformProps) {
         if (canvas === null || buffer === null) {
             return;
         }
-        // canvas 要素のサイズはこの useEffect 内で確実に再評価する
-        drawWaveform(canvas, {
-            buffer,
-            color: speakerColor,
-            pixelsPerSecond: pps,
-            scrollLeft: scrollX,
-            vadSegmentsList: segments,
-            duration,
-            cssWidth: Math.max(1, canvasWidth),
-            cssHeight: Math.max(1, height),
+        let animationFrameId: number | null = null;
+        // スクロール signal の購読と Canvas 描画を React ツリーから分離し、全トラックのコンポーネント再評価を伴わない描画経路にする
+        const dispose = effect(() => {
+            const scrollX = scrollLeft.value;
+            if (animationFrameId !== null) {
+                cancelAnimationFrame(animationFrameId);
+            }
+            animationFrameId = requestAnimationFrame(() => {
+                canvas.style.left = `${scrollX}px`;
+                drawWaveform(canvas, {
+                    buffer,
+                    color: speakerColor,
+                    pixelsPerSecond: pps,
+                    scrollLeft: scrollX,
+                    vadSegmentsList: segments,
+                    duration,
+                    cssWidth: Math.max(1, canvasWidth),
+                    cssHeight: Math.max(1, height),
+                });
+                animationFrameId = null;
+            });
         });
-    }, [buffer, speakerColor, pps, scrollX, canvasWidth, height, duration, viewport, segments]);
+        return () => {
+            dispose();
+            if (animationFrameId !== null) {
+                cancelAnimationFrame(animationFrameId);
+            }
+        };
+    }, [buffer, speakerColor, pps, canvasWidth, height, duration, viewport, segments]);
 
     return (
         <canvas
             ref={canvasRef}
             className="pointer-events-none absolute top-0"
             style={{
-                left: scrollX,
+                left: 0,
                 width: canvasWidth,
                 height: height,
             }}
@@ -85,6 +102,76 @@ type DrawOptions = {
     cssWidth: number;
     cssHeight: number;
 };
+
+
+type WaveformPeakChunk = {
+    minimums: Float32Array;
+    maximums: Float32Array;
+};
+
+
+/** 音声波形のピクセル単位の最小値と最大値を、音声バッファとズーム倍率ごとに再利用するキャッシュ */
+class WaveformPeakCache {
+    static readonly CHUNK_WIDTH_PX = 256;
+    private static readonly MAX_ZOOM_LEVELS = 3;
+    private static readonly cache = new WeakMap<AudioBuffer, Map<number, Map<number, WaveformPeakChunk>>>();
+
+    /**
+     * 指定したタイムライン上のピクセルを含むピーク値チャンクを返す。
+     * 同じ音声波形を描く複数トラックが元音声サンプルの走査結果を共有するため、スクロール中のサンプル走査回数は表示トラック数に比例しない。
+     * @param buffer 描画元の音声バッファ
+     * @param pixelsPerSecond 1秒あたりのタイムライン幅
+     * @param timelinePixel タイムライン全体を基準にしたピクセル位置
+     * @returns 指定位置を含むピーク値チャンク
+     */
+    static getChunk(buffer: AudioBuffer, pixelsPerSecond: number, timelinePixel: number): WaveformPeakChunk {
+        let zoomCache = WaveformPeakCache.cache.get(buffer);
+        if (zoomCache === undefined) {
+            zoomCache = new Map();
+            WaveformPeakCache.cache.set(buffer, zoomCache);
+        }
+
+        let chunkCache = zoomCache.get(pixelsPerSecond);
+        if (chunkCache === undefined) {
+            // 操作中に多数のズーム倍率を通過しても、最大3種類だけを残してメモリ使用量を一定範囲に収める
+            if (zoomCache.size >= WaveformPeakCache.MAX_ZOOM_LEVELS) {
+                zoomCache.delete(zoomCache.keys().next().value as number);
+            }
+            chunkCache = new Map();
+            zoomCache.set(pixelsPerSecond, chunkCache);
+        }
+
+        const chunkIndex = Math.floor(timelinePixel / WaveformPeakCache.CHUNK_WIDTH_PX);
+        let chunk = chunkCache.get(chunkIndex);
+        if (chunk !== undefined) {
+            return chunk;
+        }
+
+        // 未表示領域まで先回りして計算せず、スクロールで露出した小さな範囲だけを一度走査する
+        const channel = buffer.getChannelData(0);
+        const samplesPerPixel = buffer.sampleRate / pixelsPerSecond;
+        const chunkStartPixel = chunkIndex * WaveformPeakCache.CHUNK_WIDTH_PX;
+        const minimums = new Float32Array(WaveformPeakCache.CHUNK_WIDTH_PX);
+        const maximums = new Float32Array(WaveformPeakCache.CHUNK_WIDTH_PX);
+        for (let localPixel = 0; localPixel < WaveformPeakCache.CHUNK_WIDTH_PX; localPixel += 1) {
+            const currentTimelinePixel = chunkStartPixel + localPixel;
+            const startSample = Math.max(0, Math.floor(currentTimelinePixel * samplesPerPixel));
+            const endSample = Math.min(channel.length, Math.floor((currentTimelinePixel + 1) * samplesPerPixel));
+            let minimum = 0;
+            let maximum = 0;
+            for (let sampleIndex = startSample; sampleIndex < endSample; sampleIndex += 1) {
+                const sample = channel[sampleIndex] ?? 0;
+                minimum = Math.min(minimum, sample);
+                maximum = Math.max(maximum, sample);
+            }
+            minimums[localPixel] = minimum;
+            maximums[localPixel] = maximum;
+        }
+        chunk = { minimums, maximums };
+        chunkCache.set(chunkIndex, chunk);
+        return chunk;
+    }
+}
 
 
 /**
@@ -166,32 +253,17 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
     }
 
     // ***** Step 5: 波形 (mono に縮約して描く) *****
-    const channel = buffer.getChannelData(0);
-    const sampleRate = buffer.sampleRate;
     context.strokeStyle = 'rgba(251, 238, 234, 0.74)';
     context.lineWidth = 1;
     context.beginPath();
     const centerY = cssHeight / 2;
     const amplitudeScale = centerY * 0.9;
     for (let x = 0; x < cssWidth; x += 1) {
-        const startSample = Math.floor((visibleStartSec + x / pixelsPerSecond) * sampleRate);
-        const endSample = Math.min(channel.length, Math.floor((visibleStartSec + (x + 1) / pixelsPerSecond) * sampleRate));
-        if (startSample < 0 || startSample >= channel.length) {
-            continue;
-        }
-        let minValue = 0;
-        let maxValue = 0;
-        for (let index = startSample; index < endSample; index += 1) {
-            const sample = channel[index] ?? 0;
-            if (sample < minValue) {
-                minValue = sample;
-            }
-            if (sample > maxValue) {
-                maxValue = sample;
-            }
-        }
-        context.moveTo(x, centerY + minValue * amplitudeScale);
-        context.lineTo(x, centerY + maxValue * amplitudeScale);
+        const timelinePixel = Math.max(0, Math.floor(scrollLeft + x));
+        const chunk = WaveformPeakCache.getChunk(buffer, pixelsPerSecond, timelinePixel);
+        const localPixel = timelinePixel % WaveformPeakCache.CHUNK_WIDTH_PX;
+        context.moveTo(x, centerY + (chunk.minimums[localPixel] ?? 0) * amplitudeScale);
+        context.lineTo(x, centerY + (chunk.maximums[localPixel] ?? 0) * amplitudeScale);
     }
     context.stroke();
     context.setTransform(1, 0, 0, 1, 0, 0);

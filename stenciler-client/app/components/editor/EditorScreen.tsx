@@ -1,4 +1,5 @@
 import { Icon } from '@iconify-icon/react';
+import { effect } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { TRACK_HEADER_WIDTH } from '~/constants';
@@ -71,16 +72,19 @@ export default function EditorScreen() {
     }, []);
 
     // signal の値変更を scrollContainer の物理スクロール位置に反映する (自動ページめくり用)
-    const desiredScrollLeft = scrollLeft.value;
     useEffect(() => {
         const node = trackContainerRef.current;
         if (node === null) {
             return;
         }
-        if (Math.abs(node.scrollLeft - desiredScrollLeft) > 1) {
-            node.scrollLeft = desiredScrollLeft;
-        }
-    }, [desiredScrollLeft]);
+        // React の再レンダリングを介さず、自動ページめくりによる signal の変更だけを物理スクロール位置へ同期する
+        return effect(() => {
+            const desiredScrollLeft = scrollLeft.value;
+            if (Math.abs(node.scrollLeft - desiredScrollLeft) > 1) {
+                node.scrollLeft = desiredScrollLeft;
+            }
+        });
+    }, []);
 
     return (
         <div className="relative flex h-full flex-col">
@@ -96,7 +100,10 @@ export default function EditorScreen() {
                     className="scrollbar-wide absolute inset-0 overflow-auto"
                     onScroll={(event) => {
                         scrollLeft.value = event.currentTarget.scrollLeft;
-                        viewportWidth.value = event.currentTarget.clientWidth;
+                        // スクロールだけでは通常変わらない幅は、実際に変化した場合だけ signal へ反映する
+                        if (viewportWidth.value !== event.currentTarget.clientWidth) {
+                            viewportWidth.value = event.currentTarget.clientWidth;
+                        }
                     }}
                 >
                     {/* トラックを縦に並べるラッパ: 実幅を timelineWidth + ヘッダー幅で持たせる */}

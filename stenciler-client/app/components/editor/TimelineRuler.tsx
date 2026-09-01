@@ -26,6 +26,7 @@ import { snapSecond } from '~/utils/snapping';
  */
 /** @useSignals */
 export default function TimelineRuler() {
+    const tickContainerRef = useRef<HTMLDivElement | null>(null);
     const editCursorRef = useRef<HTMLDivElement | null>(null);
     const playheadRef = useRef<HTMLDivElement | null>(null);
     // ズームに応じて主目盛りの秒数を切り替える
@@ -40,6 +41,10 @@ export default function TimelineRuler() {
         const update = () => {
             const currentPps = pixelsPerSecond.value;
             const sx = scrollLeft.value;
+            const tickContainerNode = tickContainerRef.current;
+            if (tickContainerNode !== null) {
+                tickContainerNode.style.transform = `translateX(${-sx}px)`;
+            }
             const editCursorNode = editCursorRef.current;
             if (editCursorNode !== null) {
                 editCursorNode.style.transform = `translateX(${playbackStartSec.value * currentPps - sx}px)`;
@@ -100,10 +105,11 @@ export default function TimelineRuler() {
                 onPointerCancel={() => { isDraggingRef.current = false; }}
             >
                 <div
+                    ref={tickContainerRef}
                     className="absolute inset-y-0 pointer-events-none"
                     style={{
                         width: timelineWidth.value,
-                        transform: `translateX(${-scrollLeft.value}px)`,
+                        transform: 'translateX(0)',
                     }}
                 >
                     {Array.from({ length: tickCount }).map((_, index) => {
