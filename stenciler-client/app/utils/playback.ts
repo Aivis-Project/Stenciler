@@ -36,11 +36,24 @@ type SoundTouchNodeConstructor = {
     new (options: { context: BaseAudioContext; outputChannelCount?: 1 | 2 }): SoundTouchWorkletNode;
 };
 
-/** SoundTouch AudioWorklet の登録済みフラグ (AudioContext ごとに1回だけ register する) */
-let isSoundTouchRegistered = false;
+/** SoundTouch AudioWorklet の登録済み AudioContext。各 Context へ1回だけ processor を登録する */
+const soundTouchRegisteredContexts = new WeakSet<BaseAudioContext>();
 
-/** 再生中の SoundTouchNode。stop 時に disconnect する */
-let activeSoundTouchNode: SoundTouchWorkletNode | null = null;
+/** 同じ AudioContext へ並行して processor を登録しないための進行中 Promise */
+const soundTouchRegistrationPromises = new WeakMap<BaseAudioContext, Promise<void>>();
+
+type PlaybackSession = {
+    source: AudioBufferSourceNode;
+    soundTouchNode: SoundTouchWorkletNode;
+    gain: GainNode;
+    isDisposed: boolean;
+};
+
+/** 現在の再生を構成する Web Audio ノード一式 */
+let activePlaybackSession: PlaybackSession | null = null;
+
+/** 非同期の再生開始要求を時系列で識別する世代番号 */
+let playbackGeneration = 0;
 
 /** SoundTouch モジュールの動的 import Promise (SSR 評価時に @soundtouchjs を読み込まないため) */
 let soundTouchRuntimePromise: Promise<{
@@ -78,11 +91,27 @@ async function loadSoundTouchRuntime(): Promise<{
  */
 async function ensureSoundTouchRegistered(context: AudioContext): Promise<SoundTouchNodeConstructor> {
     const runtime = await loadSoundTouchRuntime();
-    if (isSoundTouchRegistered === true) {
+    if (soundTouchRegisteredContexts.has(context) === true) {
         return runtime.SoundTouchNode;
     }
-    await runtime.SoundTouchNode.register(context, runtime.processorUrl);
-    isSoundTouchRegistered = true;
+
+    const existingRegistration = soundTouchRegistrationPromises.get(context);
+    if (existingRegistration !== undefined) {
+        await existingRegistration;
+        return runtime.SoundTouchNode;
+    }
+
+    // 連続シークで同じ Context へ複数の startPlayback() が到達しても、processor 名を一度だけ登録する
+    const registrationPromise = runtime.SoundTouchNode.register(context, runtime.processorUrl);
+    soundTouchRegistrationPromises.set(context, registrationPromise);
+    try {
+        await registrationPromise;
+    } catch (error) {
+        // 読み込みに失敗した Context では次回の再生開始時に登録を再試行できる
+        soundTouchRegistrationPromises.delete(context);
+        throw error;
+    }
+    soundTouchRegisteredContexts.add(context);
     return runtime.SoundTouchNode;
 }
 
@@ -184,30 +213,67 @@ export function applySoloAutomation(gain: GainNode, startOffsetSec: number, cont
 
 
 /**
+ * 一組の再生ノードを Web Audio グラフから外し、AudioWorklet とのメッセージ経路も閉じる。
+ * AudioBufferSourceNode は再利用できず、停止済みかどうかでも例外を返す実装があるため、各破棄操作は一度だけ試行する
+ */
+function disposePlaybackSession(session: PlaybackSession, shouldStopSource: boolean): void {
+    if (session.isDisposed === true) {
+        return;
+    }
+    session.isDisposed = true;
+
+    // stop() が onended を発火しても、このセッションが後続の再生状態へ触れないよう先に解除する
+    session.source.onended = null;
+    if (shouldStopSource === true) {
+        try {
+            session.source.stop();
+        } catch {
+            // 自然終了済み・未開始の source も同じ破棄経路へ集約する
+        }
+    }
+
+    // 入出力をすべて外してから port を閉じ、AudioWorklet の処理対象をこのセッション内だけに留める
+    try {
+        session.source.disconnect();
+    } catch {
+        // 接続済みかどうかに依存せず、残りのノードも確実に破棄する
+    }
+    try {
+        session.soundTouchNode.disconnect();
+    } catch {
+        // 接続済みかどうかに依存せず、残りのノードも確実に破棄する
+    }
+    session.soundTouchNode.port.onmessage = null;
+    try {
+        session.soundTouchNode.port.close();
+    } catch {
+        // すでに閉じた port でも、出力ノードまで切り離してセッションの破棄を完了する
+    }
+    try {
+        session.gain.disconnect();
+    } catch {
+        // 接続済みかどうかに依存せず、再生グラフ全体を切り離す
+    }
+
+    if (activePlaybackSession === session) {
+        activePlaybackSession = null;
+        audioSourceSignal.value = null;
+        audioGainSignal.value = null;
+    }
+}
+
+
+/**
  * 再生を完全に止める。
  * keepPlayhead=true なら現在の playheadSec を保持 (= 一時停止)
  * keepPlayhead=false なら呼び出し側で別途 seek する想定
  */
 export function stopPlayback(keepPlayhead = true): void {
-    const source = audioSourceSignal.value;
-    if (source !== null) {
-        try {
-            source.stop();
-        } catch (error) {
-            // 自然終了後の `onended` と手動停止が近いタイミングで重なる場合は、停止済みの source を破棄するだけでよい
-            console.warn('Audio source was already stopped:', error);
-        }
-        audioSourceSignal.value = null;
+    // await 中の再生開始要求も含めて失効させ、停止後に古い要求が再生を再開する余地をなくす
+    playbackGeneration += 1;
+    if (activePlaybackSession !== null) {
+        disposePlaybackSession(activePlaybackSession, true);
     }
-    if (activeSoundTouchNode !== null) {
-        try {
-            activeSoundTouchNode.disconnect();
-        } catch (error) {
-            console.warn('SoundTouch node was already disconnected:', error);
-        }
-        activeSoundTouchNode = null;
-    }
-    audioGainSignal.value = null;
     isPlaying.value = false;
     isPaused.value = keepPlayhead;
 }
@@ -223,50 +289,86 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
         return;
     }
 
+    // この要求より後の操作だけが再生ノードを確定できるよう、非同期境界をまたいで世代を照合する
+    const requestedGeneration = playbackGeneration + 1;
+    playbackGeneration = requestedGeneration;
     const requestedOffsetSec = offsetSec ?? playheadSec.value;
     // Web Audio の `start()` は duration と同じ offset でも例外を投げるため、終端からの再生は先頭に戻す
     const safeOffsetSec = requestedOffsetSec >= buffer.duration ? 0 : Math.max(0, requestedOffsetSec);
     playheadSec.value = safeOffsetSec;
-    stopPlayback(true);
+    if (activePlaybackSession !== null) {
+        disposePlaybackSession(activePlaybackSession, true);
+    }
+    isPlaying.value = false;
+    isPaused.value = true;
+
     const context = await ensureAudioContext();
+    if (playbackGeneration !== requestedGeneration) {
+        return;
+    }
     if (context.state === 'suspended') {
         await context.resume();
     }
+    if (playbackGeneration !== requestedGeneration) {
+        return;
+    }
     const SoundTouchNodeClass = await ensureSoundTouchRegistered(context);
+    if (playbackGeneration !== requestedGeneration) {
+        return;
+    }
     const source = context.createBufferSource();
     const soundTouchNode = new SoundTouchNodeClass({ context, outputChannelCount: 1 });
     const gain = context.createGain();
-    source.buffer = buffer;
-    applyPlaybackRateToNodes(source, soundTouchNode, playbackRate.value);
-    source.connect(soundTouchNode);
-    soundTouchNode.connect(gain);
-    gain.connect(context.destination);
-    applySoloAutomation(gain, safeOffsetSec, context.currentTime);
-    source.start(0, safeOffsetSec);
-    source.onended = () => {
-        if (audioSourceSignal.value === source) {
-            audioSourceSignal.value = null;
-            if (activeSoundTouchNode !== null) {
-                try {
-                    activeSoundTouchNode.disconnect();
-                } catch (error) {
-                    console.warn('SoundTouch node was already disconnected:', error);
-                }
-                activeSoundTouchNode = null;
+    const session: PlaybackSession = {
+        source,
+        soundTouchNode,
+        gain,
+        isDisposed: false,
+    };
+    try {
+        source.buffer = buffer;
+        applyPlaybackRateToNodes(source, soundTouchNode, playbackRate.value);
+        source.connect(soundTouchNode);
+        soundTouchNode.connect(gain);
+        gain.connect(context.destination);
+        applySoloAutomation(gain, safeOffsetSec, context.currentTime);
+        source.onended = () => {
+            // 古い source の自然終了は新しいセッションの信号や再生状態を変更しない
+            if (activePlaybackSession !== session || playbackGeneration !== requestedGeneration) {
+                return;
             }
-            audioGainSignal.value = null;
+            disposePlaybackSession(session, false);
             isPlaying.value = false;
             isPaused.value = true;
-        }
-    };
+        };
+    } catch (error) {
+        // 接続や自動化の途中で失敗しても、部分的に作成した再生グラフを残さない
+        disposePlaybackSession(session, true);
+        throw error;
+    }
 
-    audioSourceSignal.value = source;
-    activeSoundTouchNode = soundTouchNode;
-    audioGainSignal.value = gain;
+    // ノード作成中に別操作が入った場合も、作成済みの経路を同じ破棄手順で片付ける
+    if (playbackGeneration !== requestedGeneration) {
+        disposePlaybackSession(session, true);
+        return;
+    }
+
+    activePlaybackSession = session;
+    audioSourceSignal.value = session.source;
+    audioGainSignal.value = session.gain;
     playbackStartedAt.value = context.currentTime;
     playbackOffsetSec.value = safeOffsetSec;
     isPlaying.value = true;
     isPaused.value = false;
+    try {
+        source.start(0, safeOffsetSec);
+    } catch (error) {
+        // 例外時もノードを残さず、呼び出し元には従来どおり再生開始失敗として伝える
+        disposePlaybackSession(session, true);
+        isPlaying.value = false;
+        isPaused.value = true;
+        throw error;
+    }
 }
 
 
@@ -452,7 +554,6 @@ export function pausePlayback(): void {
  */
 export function setPlaybackRate(rate: number): void {
     const nextRate = Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate));
-    const source = audioSourceSignal.value;
     const context = audioContextSignal.value;
 
     // 再生中は elapsed 計算に旧速度を使い、現在位置を確定してから新速度へ切り替える
@@ -465,8 +566,12 @@ export function setPlaybackRate(rate: number): void {
     }
 
     playbackRate.value = nextRate;
-    if (source !== null && activeSoundTouchNode !== null) {
-        applyPlaybackRateToNodes(source, activeSoundTouchNode, nextRate);
+    if (activePlaybackSession !== null) {
+        applyPlaybackRateToNodes(
+            activePlaybackSession.source,
+            activePlaybackSession.soundTouchNode,
+            nextRate,
+        );
     }
     markProjectDirty();
 }
