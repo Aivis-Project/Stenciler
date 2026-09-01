@@ -58,4 +58,17 @@ export default class Utils {
     static async sleep(seconds: number): Promise<void> {
         return await new Promise(resolve => setTimeout(resolve, seconds * 1000));
     }
+
+    /**
+     * signal の変更を画面へ一度描画してから、時間のかかる同期処理を始める。
+     * 最初のフレームで描画を予約し、次のフレームまで待つことで、操作ボタンのローディング状態を利用者が確認できる
+     * @returns ブラウザが少なくとも 1 フレーム描画した後に resolve される Promise
+     */
+    static async waitForNextPaint(): Promise<void> {
+        await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => resolve());
+            });
+        });
+    }
 }

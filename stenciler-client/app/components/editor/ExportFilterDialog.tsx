@@ -112,6 +112,9 @@ export default function ExportFilterDialog() {
     };
 
     const runExport = async (): Promise<void> => {
+        if (isExporting.value === true) {
+            return;
+        }
         // バリデーション: 何も選択されていなければエラー通知して閉じない
         const totalSelected = Array.from(filter.value.speakerTagSelections.values())
             .reduce((sum, set) => sum + set.size, 0);
@@ -132,7 +135,13 @@ export default function ExportFilterDialog() {
         <Modal
             size="2xl"
             isOpen={isExportDialogOpen.value}
-            onOpenChange={(open) => { isExportDialogOpen.value = open; }}
+            isDismissable={isExporting.value === false}
+            isKeyboardDismissDisabled={isExporting.value}
+            onOpenChange={(open) => {
+                if (isExporting.value === false) {
+                    isExportDialogOpen.value = open;
+                }
+            }}
             classNames={{
                 base: 'my-2 sm:my-4',
                 wrapper: styles['export-filter-dialog__modal-wrapper'],
@@ -245,15 +254,17 @@ export default function ExportFilterDialog() {
                 <ModalFooter>
                     <Button
                         variant="flat"
+                        isDisabled={isExporting.value}
                         startContent={<Icon icon="solar:close-circle-bold" width={18} />}
                         onPress={closeDialog}
                     >閉じる</Button>
                     <Button
                         color="primary"
                         isLoading={isExporting.value}
+                        isDisabled={isExporting.value}
                         startContent={isExporting.value === true ? undefined : <Icon icon="solar:export-bold" width={18} />}
                         onPress={() => void runExport()}
-                    >書き出す</Button>
+                    >{isExporting.value === true ? '書き出しています' : '書き出す'}</Button>
                 </ModalFooter>
             </ModalContent>
         </Modal>

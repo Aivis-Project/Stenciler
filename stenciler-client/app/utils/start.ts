@@ -6,6 +6,7 @@ import {
     audioFileHandle,
     historyRedoStack,
     historyUndoStack,
+    isLoadingProject,
     isProjectDirty,
     isReturnStartDialogOpen,
     playbackOffsetSec,
@@ -173,7 +174,11 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
         return;
     }
 
+    isLoadingProject.value = true;
     try {
+        // AudioBuffer のデコードやプロジェクト検証が描画を長く占有する前に、開始ボタンの処理中表示を画面へ出す
+        await Utils.waitForNextPaint();
+
         // 既存プロジェクトの中身に問題がある場合は、音声状態を書き換える前にここで止める
         const parsedProject = project !== null ? createProjectSnapshotFromFile(project) : null;
 
@@ -220,6 +225,9 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
             showSnackbar('error', '音声ファイルの読み込みに失敗しました。前処理済みの FLAC / WAV / MP3 を選択してください。');
         }
         return;
+    } finally {
+        // 成功・失敗・途中終了のすべてで開始ボタンを再び操作できる状態へ戻す
+        isLoadingProject.value = false;
     }
     clearRegionSelection();
     isProjectDirty.value = false;

@@ -12,6 +12,7 @@ import {
     regions,
     speakers,
 } from '~/stores/editor';
+import Utils from '~/utils';
 import { encodeAudioBufferToFLAC } from '~/utils/flac';
 import { buildSegmentExportFilename, sanitizeExportFilenameStem } from '~/utils/format';
 import { downloadBlob } from '~/utils/picker';
@@ -422,6 +423,9 @@ export async function exportSegmentZip(
 
     isExporting.value = true;
     try {
+        // FLAC エンコードがメインスレッドを長く占有する前に、書き出しボタンの処理中表示を画面へ出す
+        await Utils.waitForNextPaint();
+
         // フィルタ未指定なら「全話者・全タグ」相当を使う
         const effectiveFilter = filter ?? buildDefaultExportFilter();
         const zip = new JSZip();
@@ -599,6 +603,9 @@ export async function exportConcatenatedZip(showSnackbar: SnackbarShow, filter?:
 
     isExporting.value = true;
     try {
+        // 複数話者の連結バッファ生成と FLAC エンコードより先に、書き出し中であることを画面へ知らせる
+        await Utils.waitForNextPaint();
+
         const effectiveFilter = filter ?? buildDefaultExportFilter();
         const zip = new JSZip();
         let exportedSpeakerCount = 0;

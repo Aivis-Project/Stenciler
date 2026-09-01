@@ -259,11 +259,11 @@ export default function StartScreen() {
                     </div>
                     <Button
                         color="primary"
-                        isDisabled={canStartEditor.value === false}
+                        isDisabled={canStartEditor.value === false || isLoadingProject.value === true}
                         isLoading={isLoadingProject.value}
                         startContent={isLoadingProject.value === true ? undefined : <Icon icon="solar:play-bold" width={18} />}
                         onPress={() => void startEditorSession(showSnackbar)}
-                    >エディタを開始</Button>
+                    >{isLoadingProject.value === true ? '読み込んでいます' : 'エディタを開始'}</Button>
                 </div>
             </div>
         </section>

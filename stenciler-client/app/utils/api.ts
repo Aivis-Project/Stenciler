@@ -5,7 +5,6 @@ import {
     audioFile,
     audioFileHandle,
     clusteringSpeakerId,
-    isLoadingProject,
     isPreprocessDialogOpen,
     isPreprocessing,
     playbackOffsetSec,
@@ -74,29 +73,24 @@ export async function loadEditorAudio(
     showSnackbar: SnackbarShow,
     options?: LoadEditorAudioOptions,
 ): Promise<void> {
-    isLoadingProject.value = true;
-    try {
-        const decodedBuffer = options?.decodedBuffer ?? await decodeAudio(file);
-        let detectedVADSegments: VADSegment[];
-        if (options?.cachedVadSegments !== undefined) {
-            detectedVADSegments = options.cachedVadSegments;
-            showSnackbar('success', `保存済みの VAD 結果 (${detectedVADSegments.length}区間) を読み込みました。`);
-        } else {
-            detectedVADSegments = await loadVAD(file);
-            showSnackbar('success', `FireRedVAD で${detectedVADSegments.length}区間を検出しました。`);
-        }
-        // 旧音声の再生が残ったまま波形だけ新しくなると、聞こえる音と編集位置がずれる
-        stopPlayback(false);
-        audioFile.value = file;
-        audioFileHandle.value = handle;
-        audioBufferSignal.value = decodedBuffer;
-        vadSegments.value = detectedVADSegments;
-        playheadSec.value = 0;
-        playbackOffsetSec.value = 0;
-        playbackStartSec.value = 0;
-    } finally {
-        isLoadingProject.value = false;
+    const decodedBuffer = options?.decodedBuffer ?? await decodeAudio(file);
+    let detectedVADSegments: VADSegment[];
+    if (options?.cachedVadSegments !== undefined) {
+        detectedVADSegments = options.cachedVadSegments;
+        showSnackbar('success', `保存済みの VAD 結果 (${detectedVADSegments.length}区間) を読み込みました。`);
+    } else {
+        detectedVADSegments = await loadVAD(file);
+        showSnackbar('success', `FireRedVAD で${detectedVADSegments.length}区間を検出しました。`);
     }
+    // 旧音声の再生が残ったまま波形だけ新しくなると、聞こえる音と編集位置がずれる
+    stopPlayback(false);
+    audioFile.value = file;
+    audioFileHandle.value = handle;
+    audioBufferSignal.value = decodedBuffer;
+    vadSegments.value = detectedVADSegments;
+    playheadSec.value = 0;
+    playbackOffsetSec.value = 0;
+    playbackStartSec.value = 0;
 }
 
 
