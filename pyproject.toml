@@ -1,7 +1,7 @@
 [project]
 name = "stenciler"
 version = "0.1.0"
-description = ""
+description = "Stenciler: A browser-based DAW UI designed for marking the intervals of each speaker's utterances in audio"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "anime-speaker-embedding",
@@ -11,6 +11,8 @@ dependencies = [
     "librosa>=0.11.0",
     "pyloudnorm",
     "python-multipart>=0.0.32",
+    "scikit-learn",
+    "scipy",
     "soundfile",
     "typer>=0.27.1",
     "umap-learn",
@@ -36,24 +38,30 @@ dependencies = [
     ## onnxruntime-gpu はバージョン間の CUDA / cuDNN の非互換が出やすいので、当面動作確認が取れている 1.29.x までに固定し、
     ## それ以降のバージョンへは動作テストを行ってから適宜切り替える運用とする予定
     "onnxruntime-gpu>=1.27.0,<1.30.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    # 開発関連ツール
-    ## 比較的サイズが小さいため本体に含める
-    "coverage[toml]>=6.5",
-    "pytest",
-    "pyright",
-    "ruff",
-    "scikit-learn",
-    "scipy",
-    "taskipy",
 ]
 
-# タスクランナー
-[tool.taskipy.tasks]
-serve = "python -m stenciler"
-dev = "python -m stenciler --reload"
-lint = "ruff check --fix . ; pyright"
-format = "ruff format ."
-typecheck = "pyright"
+[dependency-groups]
+dev = [
+    "pyright>=1.1.407,<2.0.0",
+    "pytest>=8.2.0,<9.0.0",
+    "ruff>=0.14.6,<1.0.0",
+    "taskipy>=1.14.1,<2.0.0",
+]
+
+[project.scripts]
+stenciler = "stenciler.__main__:app"
+
+[build-system]
+requires = ["uv_build>=0.11.24,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev"]
+exclude-newer = "1 week"
+
+[tool.uv.build-backend]
+# ルートにパッケージがあるため module-root を空にする
+module-root = ""
 
 [tool.uv.sources]
 # torch / torchaudio / torchcodec のソース指定
@@ -68,10 +76,22 @@ torchcodec = [
     { index = "pytorch-cu130", marker = "(sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')" },
 ]
 
+# PyTorch の CUDA 13.0 版のパッケージインデックス
 [[tool.uv.index]]
 name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
+
+[tool.taskipy.tasks]
+serve = "python -m stenciler"
+dev = "python -m stenciler --reload"
+lint = "ruff check --fix . ; pyright"
+format = "ruff format ."
+typecheck = "pyright"
+test = "pytest"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 # 1行の長さを最大120文字に設定
@@ -107,7 +127,7 @@ indent-style = "space"
 [tool.pyright]
 # Python バージョンを指定
 pythonVersion = "3.13"
-# Pyright 実行時に server/.venv/ を確実に参照させる
+# Pyright 実行時に .venv/ を確実に参照させる
 # この設定によりエディタ以外の環境から Pyright を実行した際も仮想環境の依存関係を確実に解決できる
 venvPath = "."
 venv = ".venv"
