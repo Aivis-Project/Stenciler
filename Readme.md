@@ -38,3 +38,7 @@ uv run task format  # フォーマッター実行
 # 本番サーバーを起動
 uv run task serve
 ```
+
+## License
+
+[MIT License](License.txt)
