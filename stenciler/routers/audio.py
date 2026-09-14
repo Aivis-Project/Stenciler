@@ -13,8 +13,8 @@ from pydantic import ValidationError
 from stenciler import logging
 from stenciler.schemas import ClusterResponse, RegionPayload, VADSegment
 from stenciler.utils.audio_io import AudioIO
-from stenciler.utils.clustering import SpeakerClustering
 from stenciler.utils.audio_preprocessing import AudioPreprocessing
+from stenciler.utils.clustering import SpeakerClustering
 from stenciler.utils.vad import VoiceActivityDetection
 
 
