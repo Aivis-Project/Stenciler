@@ -1,13 +1,9 @@
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 
 # バージョン
 VERSION = '0.1.0'
-
-# 日本標準時 (JST, UTC+9) の ZoneInfo
-JST = ZoneInfo('Asia/Tokyo')
 
 # ベースディレクトリ
 BASE_DIR = Path(__file__).resolve().parent.parent

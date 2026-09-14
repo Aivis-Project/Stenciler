@@ -114,7 +114,7 @@ Stenciler は、音声ファイルに対して話者ごとの発話区間を DAW
 - `__init__.py`: パッケージマーカー (空)
 - `__main__.py`: CLI エントリポイント (`python -m stenciler` で起動。typer + uvicorn)
 - `app.py`: FastAPI アプリケーションやルーターの初期化・ライフサイクル管理
-- `constants.py`: サーバー全体で用いられるグローバル定数 (`VERSION`, `JST`, `BASE_DIR`, `CLIENT_DIR`, `LOGGING_CONFIG` 等)
+- `constants.py`: サーバー全体で用いられるグローバル定数 (`VERSION`, `BASE_DIR`, `CLIENT_DIR`, `LOGGING_CONFIG` 等)
 - `logging.py`: ロギング設定 (`from stenciler import logging` で使う)
 - `routers/`: API ルートハンドラー (機能ごとにファイル分割)
 - `utils/__init__.py`: ユーティリティ関数とヘルパー (アルファベット順、UpperCamelCase で実装)
