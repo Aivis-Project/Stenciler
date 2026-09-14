@@ -46,8 +46,8 @@ def main(
         interface='asgi3',
         # HTTP プロトコルの実装として httptools を選択
         http='httptools',
-        # イベントループの実装として uvloop を選択
-        loop='uvloop',
+        # 利用可能な環境では uvloop を使い、Windows では asyncio を使う
+        loop='auto',
         # ストリーミング配信中にサーバーシャットダウンを要求された際、強制的に接続を切断するまでの秒数
         timeout_graceful_shutdown=1,
     )
