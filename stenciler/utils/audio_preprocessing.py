@@ -4,8 +4,8 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-import pyloudnorm as pyln
 from numpy.typing import NDArray
+from scipy import signal as scipy_signal
 
 from stenciler.schemas import AudioEventSegment
 
@@ -24,6 +24,159 @@ class ContinuousSpeechRange:
     apply_end_sec: float
 
 
+class AudioToolsLoudness:
+    """
+    Irodori-TTS の AudioToolsLoudness (AudioTools 0.7.2) と同じ測定とゲインを、numpy で行う。
+
+    正本は Irodori-TTS 側にあり、ここの係数・ゲート・ピーク処理はその実装を移植したもので、pyloudnorm の Meter ではない。
+    """
+
+    # 積分ラウドネスの下限 (LUFS)
+    MIN_LOUDNESS = -70.0
+    # LUFS 差を線形ゲインへ直す係数。10 ** (db / 20) と同じ
+    GAIN_FACTOR = math.log(10.0) / 20.0
+
+    @staticmethod
+    def _filter_coefficients(
+        gain_db: float,
+        quality_factor: float,
+        frequency: float,
+        sample_rate: int,
+        filter_type: str,
+    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+        """
+        AudioTools の K-weighting に使うバイカッド係数を返す。
+
+        Args:
+            gain_db (float): フィルタのゲイン (dB)
+            quality_factor (float): フィルタの Q
+            frequency (float): 中心周波数 (Hz)
+            sample_rate (int): サンプリングレート
+            filter_type (str): `high_shelf` または `high_pass`
+
+        Returns:
+            tuple[NDArray[np.float32], NDArray[np.float32]]: 分母係数と分子係数
+
+        Raises:
+            ValueError: 未対応のフィルタ種別
+        """
+
+        amplitude = 10.0 ** (gain_db / 40.0)
+        angular_frequency = 2.0 * np.pi * (frequency / sample_rate)
+        alpha = np.sin(angular_frequency) / (2.0 * quality_factor)
+        cosine = np.cos(angular_frequency)
+
+        if filter_type == 'high_shelf':
+            square_root_amplitude = np.sqrt(amplitude)
+            numerator = np.array(
+                [
+                    amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cosine + 2.0 * square_root_amplitude * alpha),
+                    -2.0 * amplitude * ((amplitude - 1.0) + (amplitude + 1.0) * cosine),
+                    amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cosine - 2.0 * square_root_amplitude * alpha),
+                ],
+                dtype=np.float64,
+            )
+            denominator = np.array(
+                [
+                    (amplitude + 1.0) - (amplitude - 1.0) * cosine + 2.0 * square_root_amplitude * alpha,
+                    2.0 * ((amplitude - 1.0) - (amplitude + 1.0) * cosine),
+                    (amplitude + 1.0) - (amplitude - 1.0) * cosine - 2.0 * square_root_amplitude * alpha,
+                ],
+                dtype=np.float64,
+            )
+        elif filter_type == 'high_pass':
+            numerator = np.array(
+                [
+                    (1.0 + cosine) / 2.0,
+                    -(1.0 + cosine),
+                    (1.0 + cosine) / 2.0,
+                ],
+                dtype=np.float64,
+            )
+            denominator = np.array(
+                [1.0 + alpha, -2.0 * cosine, 1.0 - alpha],
+                dtype=np.float64,
+            )
+        else:
+            raise ValueError(f'Unsupported AudioTools filter type: {filter_type}')
+
+        numerator /= denominator[0]
+        denominator /= denominator[0]
+        return denominator.astype(np.float32), numerator.astype(np.float32)
+
+    @classmethod
+    def measure(cls, audio: NDArray[np.float32], sample_rate: int) -> float:
+        """
+        AudioTools 0.7.2 と同じゲート付き積分ラウドネスを測定する。
+
+        Args:
+            audio (NDArray[np.float32]): 1次元の mono 音声
+            sample_rate (int): サンプリング周波数
+
+        Returns:
+            float: 積分ラウドネス (LUFS)。測定不能なら下限値
+
+        Raises:
+            ValueError: 1次元の mono 音声でない場合
+        """
+
+        if audio.ndim != 1:
+            raise ValueError(f'AudioTools loudness expects a mono waveform, got {tuple(audio.shape)}')
+
+        measured_audio = audio.astype(np.float32, copy=True)
+        # AudioTools は 0.5 秒未満を末尾無音で埋めてから 400ms ゲートを掛ける
+        minimum_samples = int(sample_rate * 0.5)
+        if measured_audio.shape[-1] < minimum_samples:
+            measured_audio = np.pad(measured_audio, (0, minimum_samples - measured_audio.shape[-1]))
+
+        for gain_db, quality_factor, frequency, filter_type in (
+            (4.0, 1.0 / np.sqrt(2.0), 1500.0, 'high_shelf'),
+            (0.0, 0.5, 38.0, 'high_pass'),
+        ):
+            denominator, numerator = cls._filter_coefficients(
+                gain_db=gain_db,
+                quality_factor=quality_factor,
+                frequency=frequency,
+                sample_rate=sample_rate,
+                filter_type=filter_type,
+            )
+            measured_audio = np.asarray(
+                scipy_signal.lfilter(numerator, denominator, measured_audio),
+                dtype=np.float32,
+            )
+
+        block_samples = int(0.4 * sample_rate)
+        step_samples = int(block_samples * 0.25)
+        frame_count = math.ceil((max(measured_audio.shape[0], block_samples) - block_samples) / step_samples) + 1
+        target_samples = (frame_count - 1) * step_samples + block_samples
+        padded_audio = np.pad(measured_audio, (0, target_samples - measured_audio.shape[0]))
+        window_view = np.lib.stride_tricks.as_strided(
+            padded_audio,
+            shape=(frame_count, block_samples),
+            strides=(padded_audio.strides[0] * step_samples, padded_audio.strides[0]),
+        )
+        energy = np.square(np.array(window_view, dtype=np.float32, copy=True)).sum(axis=1) / float(block_samples)
+
+        block_loudness = -0.691 + 10.0 * np.log10(energy)
+        absolute_mask = block_loudness > cls.MIN_LOUDNESS
+        if bool(absolute_mask.any()) is False:
+            return cls.MIN_LOUDNESS
+
+        absolute_energy = np.where(absolute_mask, energy, 0.0)
+        absolute_average = absolute_energy.sum() / absolute_mask.sum()
+        relative_threshold = -0.691 + 10.0 * np.log10(absolute_average) - 10.0
+        relative_mask = block_loudness > relative_threshold
+        combined_mask = absolute_mask & relative_mask
+        if bool(combined_mask.any()) is False:
+            return cls.MIN_LOUDNESS
+
+        gated_energy = np.where(combined_mask, energy, 0.0).sum() / combined_mask.sum()
+        loudness = float(-0.691 + 10.0 * np.log10(gated_energy))
+        if math.isfinite(loudness) is False:
+            return cls.MIN_LOUDNESS
+        return max(loudness, cls.MIN_LOUDNESS)
+
+
 class AudioPreprocessing:
     """
     連続発話区間ごとのラウドネス正規化と、検出結果に基づく長い無音の短縮を担う。
@@ -38,9 +191,6 @@ class AudioPreprocessing:
     # 個別にゲインを掛ける対象とみなす最小ラウドネス (LUFS)
     ## これを下回る範囲は発話を含まないと判断し、ノイズだけの範囲が極端に増幅されるのを避ける
     MEASURABLE_LOUDNESS_LUFS = -60.0
-    # ラウドネス測定に必要な最小長 (秒)
-    ## ゲート付き測定は 0.4 秒のブロック単位で行われるため、これより短い入力は末尾を無音で埋めてから測る
-    MEASUREMENT_MIN_SECONDS = 0.5
     # 連続発話区間を区切る無音の長さ (秒)
     ## これ以上の無音があれば場面が変わったと見なし、ゲインを測り直す
     CONTINUOUS_SPEECH_MAX_GAP_SECONDS = 1.0
@@ -64,22 +214,7 @@ class AudioPreprocessing:
             float: 積分ラウドネス (LUFS)。測定値が定義できない場合は下限値を返す
         """
 
-        # ゲート付き測定は 0.4 秒のブロックを必要とするため、短い入力は末尾を無音で埋めてから測る
-        ## 0.5 秒への埋めは Irodori-TTS 側の測定と同じ扱いで、短いクリップでも同じ値が出るようにするためのもの
-        minimum_samples = round(AudioPreprocessing.MEASUREMENT_MIN_SECONDS * sample_rate)
-        if len(audio) < minimum_samples:
-            padded_audio = np.zeros(minimum_samples, dtype=np.float32)
-            padded_audio[: len(audio)] = audio
-            audio = padded_audio
-
-        meter = pyln.Meter(sample_rate)
-        loudness = float(meter.integrated_loudness(audio))
-
-        # 無音やデコード由来の破損値では測定値が -inf や nan になるため、下限値へ丸めて後段の計算を壊さない
-        ## numpy の真偽値は Python の True / False と同一のオブジェクトにならないため、判定には math 側を使う
-        if math.isfinite(loudness) is False:
-            return AudioPreprocessing.LOUDNESS_FLOOR_LUFS
-        return max(loudness, AudioPreprocessing.LOUDNESS_FLOOR_LUFS)
+        return AudioToolsLoudness.measure(audio.astype(np.float32), sample_rate)
 
     @staticmethod
     def is_measurable_loudness(loudness: float) -> bool:
@@ -110,7 +245,7 @@ class AudioPreprocessing:
             NDArray[np.float32]: ゲインを掛けた音声
         """
 
-        gain = 10.0 ** ((AudioPreprocessing.TARGET_LOUDNESS_LUFS - loudness) / 20.0)
+        gain = math.exp((AudioPreprocessing.TARGET_LOUDNESS_LUFS - loudness) * AudioToolsLoudness.GAIN_FACTOR)
         return (audio * gain).astype(np.float32)
 
     @staticmethod
