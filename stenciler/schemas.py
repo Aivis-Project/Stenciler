@@ -4,17 +4,23 @@ from pydantic import BaseModel, Field
 
 
 # 自動検出の提案が持つ確信度 (話者割当のスコア margin から決まる 3 段階)
-## high: 通常の島単位割当、または分割照合で優勢話者が明確だった断片
+## high: 通常の話者クラスタ単位の割当、または分割照合で優勢話者が明確だった断片
 ## mid: 分割照合で境界を引いたが、スコアがやや拮抗していた断片 (要確認)
 ## low: 分割照合でも優勢話者が拮抗したまま (同時発話の可能性がある断片)
 RegionTrust = Literal['high', 'mid', 'low']
 
+# 発話検出器が識別する音響イベントの種別
+## speech: 発話 / singing: 歌唱 / music: 音楽 (BGM や伴奏)
+## 発話以外のイベントは、リージョンの結合やゲインの区切りを分ける根拠として使う
+AudioEventType = Literal['speech', 'singing', 'music']
 
-class VADSegment(BaseModel):
+
+class AudioEventSegment(BaseModel):
     """
-    FireRedVAD で検出した発話区間。
+    発話検出器が検出した音響イベント区間。
     """
 
+    event: Annotated[AudioEventType, Field(description='音響イベントの種別 (speech / singing / music)')]
     start_sec: Annotated[float, Field(ge=0.0, description='開始時刻')]
     end_sec: Annotated[float, Field(ge=0.0, description='終了時刻')]
     confidence: Annotated[float, Field(ge=0.0, le=1.0, description='信頼度')]

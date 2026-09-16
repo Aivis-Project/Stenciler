@@ -11,11 +11,11 @@ from numpy.typing import NDArray
 from pydantic import ValidationError
 
 from stenciler import logging
-from stenciler.schemas import ClusterResponse, RegionPayload, VADSegment
+from stenciler.schemas import AudioEventSegment, ClusterResponse, RegionPayload
 from stenciler.utils.audio_io import AudioIO
 from stenciler.utils.audio_preprocessing import AudioPreprocessing
 from stenciler.utils.clustering import SpeakerClustering
-from stenciler.utils.vad import VoiceActivityDetection
+from stenciler.utils.detection import AudioEventDetection
 
 
 router = APIRouter(
@@ -120,28 +120,28 @@ def _BuildSafeOutputFilename(filename: str | None) -> str:
 
 
 @router.post(
-    '/vad',
-    summary='発話区間を検出する',
-    response_model=list[VADSegment],
+    '/detect',
+    summary='音響イベント区間を検出する',
+    response_model=list[AudioEventSegment],
 )
-async def VADAPI(
-    audio: Annotated[UploadFile, File(description='発話区間を検出する音声ファイル')],
-) -> list[VADSegment]:
+async def DetectAPI(
+    audio: Annotated[UploadFile, File(description='音響イベントを検出する音声ファイル')],
+) -> list[AudioEventSegment]:
     """
-    **アップロードされた音声ファイルから発話区間を検出します。**<br>
-    各区間の開始・終了時刻 (秒) と信頼度を返します。
+    **アップロードされた音声ファイルから、発話と歌唱・音楽の区間を検出します。**<br>
+    各区間の種別・開始・終了時刻 (秒) と信頼度を返します。
     """
 
     try:
         waveform, sample_rate = _ReadUploadedAudio(audio)
-        return VoiceActivityDetection.detect_segments(waveform, sample_rate)
+        return AudioEventDetection.detect_segments(waveform, sample_rate)
     except HTTPException:
         raise
     except Exception as ex:
-        logging.error('[VADAPI] Failed to run FireRedVAD:', exc_info=ex)
+        logging.error('[DetectAPI] Failed to run audio event detection:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail='FireRedVAD の実行に失敗しました。',
+            detail='音響イベントの検出に失敗しました。',
         ) from ex
 
 
@@ -168,21 +168,26 @@ async def PreprocessAPI(
 ) -> Response:
     """
     **音声ファイルをアノテーション用に前処理し、FLAC 形式で返します。**<br>
-    発話区間の検出、LUFS ベースのラウドネス正規化、長い無音区間の短縮を行います。
+    音響イベントの検出、連続発話区間ごとのラウドネス正規化、長い無音区間の短縮を行います。
     """
 
     try:
         waveform, sample_rate = _ReadUploadedAudio(audio)
-        vad_segments = VoiceActivityDetection.detect_segments(waveform, sample_rate)
-        try:
-            normalized_audio = AudioPreprocessing.normalize_loudness(waveform, sample_rate)
-        except ValueError as ex:
-            logging.warning('[PreprocessAPI] Audio loudness is not finite. The uploaded audio is likely silent.')
+
+        # ファイル全体のラウドネスは、無音の入力を弾く判定と、区間ごとに測れない範囲へ残すゲインの両方に使う
+        file_loudness = AudioPreprocessing.measure_loudness(waveform, sample_rate)
+        if AudioPreprocessing.is_measurable_loudness(file_loudness) is False:
+            logging.warning('[PreprocessAPI] Audio loudness is below the measurable range. The audio is likely silent.')
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=str(ex),
-            ) from ex
-        trimmed_audio = AudioPreprocessing.trim_long_silences(normalized_audio, sample_rate, vad_segments)
+                detail='音声がほぼ無音のため処理できません。',
+            )
+
+        # 検出も区間ごとの測り直しも、ファイル全体を目標ラウドネスへ揃えた波形を起点にする
+        base_audio = AudioPreprocessing.apply_target_loudness(waveform, file_loudness)
+        event_segments = AudioEventDetection.detect_segments(base_audio, sample_rate)
+        normalized_audio = AudioPreprocessing.normalize_continuous_speech(base_audio, sample_rate, event_segments)
+        trimmed_audio = AudioPreprocessing.trim_long_silences(normalized_audio, sample_rate, event_segments)
         flac_bytes = AudioIO.encode_flac(trimmed_audio, sample_rate)
         output_name = _BuildSafeOutputFilename(audio.filename)
         return Response(
@@ -208,16 +213,19 @@ async def PreprocessAPI(
 async def ClusterAPI(
     audio: Annotated[UploadFile, File(description='クラスタリング対象の音声ファイル')],
     regions: Annotated[str, Form(description='既存選択範囲 JSON (手動リージョンのみ、アンカー用)')],
-    vad_segments: Annotated[str, Form(description='VAD 区間 JSON')],
+    audio_event_segments: Annotated[str, Form(description='音響イベント区間 JSON')],
 ) -> ClusterResponse:
     """
     **話者ごとの自動選択範囲を提案します。**<br>
-    各話者に最低1つの手動選択範囲 (アンカー) を指定し、VAD 区間とあわせて送信してください。
+    各話者に最低1つの手動選択範囲 (アンカー) を指定し、音響イベント区間とあわせて送信してください。
     """
 
     try:
         region_payloads = [RegionPayload.model_validate(item) for item in _ParseJSONListForm(regions, 'regions')]
-        vad_payloads = [VADSegment.model_validate(item) for item in _ParseJSONListForm(vad_segments, 'vad_segments')]
+        event_payloads = [
+            AudioEventSegment.model_validate(item)
+            for item in _ParseJSONListForm(audio_event_segments, 'audio_event_segments')
+        ]
 
         if len(region_payloads) == 0:
             raise HTTPException(
@@ -228,7 +236,7 @@ async def ClusterAPI(
         waveform, sample_rate = _ReadUploadedAudio(audio)
         decision_audio = AudioIO.resample_for_model(waveform, sample_rate)
 
-        regions_by_speaker = SpeakerClustering.propose_regions(decision_audio, region_payloads, vad_payloads)
+        regions_by_speaker = SpeakerClustering.propose_regions(decision_audio, region_payloads, event_payloads)
         return ClusterResponse(regions_by_speaker=regions_by_speaker)
     except HTTPException:
         raise
@@ -236,7 +244,7 @@ async def ClusterAPI(
         logging.warning('[ClusterAPI] Invalid cluster payload:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail='自動検出に渡された選択範囲または VAD 区間の形式が不正です。',
+            detail='自動検出に渡された選択範囲または音響イベント区間の形式が不正です。',
         ) from ex
     except ValueError as ex:
         # pydantic の ValidationError は ValueError のサブクラスなので、この節は SpeakerClustering.propose_regions が明示的に送出した「アンカーが1件もない」を捉える
