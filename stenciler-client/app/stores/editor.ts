@@ -17,7 +17,7 @@ import type {
     Region,
     Speaker,
     StartProjectMode,
-    VADSegment,
+    AudioEventSegment,
 } from '~/types';
 
 
@@ -78,7 +78,7 @@ export const isExporting = signal(false);
 /** 前処理 API 実行中か */
 export const isPreprocessing = signal(false);
 
-/** エディタ起動時の音声デコードと VAD 実行中か */
+/** エディタ起動時の音声デコードと音響イベント検出の実行中か */
 export const isLoadingProject = signal(false);
 
 /** プロジェクト JSON の保存中か */
@@ -178,7 +178,7 @@ export const trackHeight = signal(DEFAULT_TRACK_HEIGHT);
 /** ズーム値: 1秒あたり何ピクセル幅で描画するか */
 export const pixelsPerSecond = signal(DEFAULT_PIXELS_PER_SECOND);
 
-// ***** 話者・リージョン・VAD *****
+// ***** 話者・リージョン・音響イベント *****
 
 /** 話者一覧 */
 export const speakers = signal<Speaker[]>(createDefaultSpeakers());
@@ -186,8 +186,8 @@ export const speakers = signal<Speaker[]>(createDefaultSpeakers());
 /** リージョン一覧 (時系列ソートはしない、必要な箇所で都度行う) */
 export const regions = signal<Region[]>([]);
 
-/** FireRedVAD で検出した発話区間 */
-export const vadSegments = signal<VADSegment[]>([]);
+/** 発話検出器が検出した音響イベント区間 (発話・歌唱・音楽) */
+export const audioEventSegments = signal<AudioEventSegment[]>([]);
 
 /** 現在選択中のリージョン ID 群 (Delete キー削除・右クリック一括操作・Shift 複数選択の対象) */
 export const selectedRegionIds = signal<ReadonlySet<string>>(new Set());

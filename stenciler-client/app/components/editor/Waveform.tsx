@@ -3,15 +3,21 @@ import { useEffect, useRef } from 'react';
 
 import {
     audioBufferSignal,
+    audioEventSegments,
     durationSec,
     pixelsPerSecond,
     scrollLeft,
     speakers,
     timelineCanvasWidth,
     trackHeight,
-    vadSegments,
     viewportWidth,
 } from '~/stores/editor';
+
+import type { AudioEventSegment } from '~/types';
+
+
+/** 発話以外の音響イベント (歌唱・音楽) を示す帯の高さ (px) */
+const NON_SPEECH_EVENT_BAND_HEIGHT_PX = 3;
 
 
 type WaveformProps = {
@@ -37,7 +43,7 @@ export default function Waveform({ speakerId }: WaveformProps) {
     const buffer = audioBufferSignal.value;
     const speakerColor = speakers.value.find((item) => item.id === speakerId)?.color ?? '#41A2EC';
     const pps = pixelsPerSecond.value;
-    const segments = vadSegments.value;
+    const segments = audioEventSegments.value;
     const canvasWidth = timelineCanvasWidth.value;
     const height = trackHeight.value;
     const duration = durationSec.value;
@@ -62,7 +68,7 @@ export default function Waveform({ speakerId }: WaveformProps) {
                     color: speakerColor,
                     pixelsPerSecond: pps,
                     scrollLeft: scrollX,
-                    vadSegmentsList: segments,
+                    audioEventSegmentsList: segments,
                     duration,
                     cssWidth: Math.max(1, canvasWidth),
                     cssHeight: Math.max(1, height),
@@ -97,7 +103,7 @@ type DrawOptions = {
     color: string;
     pixelsPerSecond: number;
     scrollLeft: number;
-    vadSegmentsList: { startSec: number; endSec: number; confidence: number }[];
+    audioEventSegmentsList: AudioEventSegment[];
     duration: number;
     cssWidth: number;
     cssHeight: number;
@@ -179,13 +185,14 @@ class WaveformPeakCache {
  *
  * 描画レイヤーは下から順に:
  *  1. 基本背景
- *  2. VAD 無音区間 (= 発話判定なし) にうっすら暗背景を重ねる
+ *  2. 発話のない区間にうっすら暗背景を重ねる
  *  3. 主要時間グリッド
- *  4. VAD 境界線 (話者色の半透明)
- *  5. 波形
+ *  4. 発話区間の境界線 (話者色の半透明)
+ *  5. 発話以外の音響イベント (歌唱・音楽) を上端の帯で示す
+ *  6. 波形
  */
 function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
-    const { buffer, color, pixelsPerSecond, scrollLeft, vadSegmentsList, duration, cssWidth, cssHeight } = options;
+    const { buffer, color, pixelsPerSecond, scrollLeft, audioEventSegmentsList, duration, cssWidth, cssHeight } = options;
     const context = canvas.getContext('2d');
     if (context === null) {
         return;
@@ -210,11 +217,13 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
     context.fillStyle = 'rgba(32, 35, 39, 0.96)';
     context.fillRect(0, 0, cssWidth, cssHeight);
 
-    // ***** Step 2: VAD 無音区間の暗背景 *****
+    // ***** Step 2: 発話のない区間の暗背景 *****
     // 発話区間「以外」に暗背景を重ねて、可読性を上げつつ波形は読める強さに留める
+    // 歌唱や音楽はアノテーション対象ではないので、ここでは発話区間だけを明るく残す
+    const speechSegments = audioEventSegmentsList.filter((segment) => segment.event === 'speech');
     context.fillStyle = 'rgba(0, 0, 0, 0.28)';
     let previousEndSec = 0;
-    for (const segment of vadSegmentsList) {
+    for (const segment of speechSegments) {
         if (segment.startSec > previousEndSec) {
             paintSilenceRange(context, previousEndSec, segment.startSec, pixelsPerSecond, scrollLeft, cssWidth, cssHeight);
         }
@@ -236,10 +245,10 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
         context.stroke();
     }
 
-    // ***** Step 4: VAD 境界線 *****
+    // ***** Step 4: 発話区間の境界線 *****
     context.strokeStyle = `${color}88`;
     context.lineWidth = 1;
-    for (const segment of vadSegmentsList) {
+    for (const segment of speechSegments) {
         if (segment.endSec < visibleStartSec || segment.startSec > visibleEndSec) {
             continue;
         }
@@ -252,7 +261,20 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
         }
     }
 
-    // ***** Step 5: 波形 (mono に縮約して描く) *****
+    // ***** Step 5: 発話以外の音響イベントの帯 *****
+    // 歌唱や音楽の位置が分かると、提案が途切れている理由や結合されない理由を目で追える
+    // 波形を隠さないよう上端の細い帯だけに描く
+    context.fillStyle = 'rgba(240, 176, 96, 0.55)';
+    for (const segment of audioEventSegmentsList) {
+        if (segment.event === 'speech' || segment.endSec < visibleStartSec || segment.startSec > visibleEndSec) {
+            continue;
+        }
+        const startX = segment.startSec * pixelsPerSecond - scrollLeft;
+        const endX = segment.endSec * pixelsPerSecond - scrollLeft;
+        context.fillRect(startX, 0, Math.max(1, endX - startX), NON_SPEECH_EVENT_BAND_HEIGHT_PX);
+    }
+
+    // ***** Step 6: 波形 (mono に縮約して描く) *****
     context.strokeStyle = 'rgba(251, 238, 234, 0.74)';
     context.lineWidth = 1;
     context.beginPath();

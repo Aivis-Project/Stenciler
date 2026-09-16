@@ -3,7 +3,7 @@
 import { type Options as ClientOptions, type TDataShape, type Client, formDataBodySerializer } from './client';
 import { client as _heyApiClient } from './client.gen';
 
-import type { VadapiData, VadapiResponses, VadapiErrors, PreprocessApiData, PreprocessApiResponses, PreprocessApiErrors, ClusterApiData, ClusterApiResponses, ClusterApiErrors } from './types.gen';
+import type { DetectApiData, DetectApiResponses, DetectApiErrors, PreprocessApiData, PreprocessApiResponses, PreprocessApiErrors, ClusterApiData, ClusterApiResponses, ClusterApiErrors } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean> = ClientOptions<TData, ThrowOnError> & {
     /**
@@ -20,21 +20,15 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 };
 
 /**
- * Vadapi
- * FireRedVAD で発話区間を検出します。<br>
- * FireRedVAD の公式 Hugging Face 重みを使用し、別方式へのフォールバックは行いません。
- *
- * Args:
- * audio (UploadFile): 音声ファイル
- *
- * Returns:
- * list[VADSegment]: 発話区間一覧
+ * 音響イベント区間を検出する
+ * **アップロードされた音声ファイルから、発話と歌唱・音楽の区間を検出します。**<br>
+ * 各区間の種別・開始・終了時刻 (秒) と信頼度を返します。
  */
-export const vadapi = <ThrowOnError extends boolean = true>(options: Options<VadapiData, ThrowOnError>) => {
-    return (options.client ?? _heyApiClient).post<VadapiResponses, VadapiErrors, ThrowOnError>({
+export const detectApi = <ThrowOnError extends boolean = true>(options: Options<DetectApiData, ThrowOnError>) => {
+    return (options.client ?? _heyApiClient).post<DetectApiResponses, DetectApiErrors, ThrowOnError>({
         ...formDataBodySerializer,
         responseType: 'json',
-        url: '/api/vad',
+        url: '/api/detect',
         ...options,
         headers: {
             'Content-Type': null,
@@ -44,16 +38,9 @@ export const vadapi = <ThrowOnError extends boolean = true>(options: Options<Vad
 };
 
 /**
- * Preprocessapi
- * FireRedVAD と pyln で音声を前処理し、FLAC として返します。<br>
- * 2.5秒以上の無音は中間からのみ削って2.0秒に短縮し、以後のアノテーション対象音声として扱います。<br>
- * VAD で拾えない余韻を温存するため、無音区間の左右1.0秒ずつは必ず残します。
- *
- * Args:
- * audio (UploadFile): 音声ファイル
- *
- * Returns:
- * Response: 前処理済み FLAC
+ * 音声を前処理して FLAC を返す
+ * **音声ファイルをアノテーション用に前処理し、FLAC 形式で返します。**<br>
+ * 音響イベントの検出、連続発話区間ごとのラウドネス正規化、長い無音区間の短縮を行います。
  */
 export const preprocessApi = <ThrowOnError extends boolean = true>(options: Options<PreprocessApiData, ThrowOnError>) => {
     return (options.client ?? _heyApiClient).post<PreprocessApiResponses, PreprocessApiErrors, ThrowOnError>({
@@ -69,18 +56,9 @@ export const preprocessApi = <ThrowOnError extends boolean = true>(options: Opti
 };
 
 /**
- * Clusterapi
- * anime-speaker-embedding VA 版 + アンカー誘導型 AHC で話者ごとの自動選択範囲を提案します。<br>
- * 各話者には最低1つの手動選択範囲 (アンカー) が必要です。<br>
- * アルゴリズムの詳細は `SpeakerClustering.propose_regions` を参照してください。
- *
- * Args:
- * audio (UploadFile): 音声ファイル
- * regions (str): 既存選択範囲 JSON (= ユーザーアンカー、手動リージョンのみ)
- * vad_segments (str): VAD 区間 JSON
- *
- * Returns:
- * ClusterResponse: 話者ごとの自動提案区間
+ * 話者ごとの自動選択範囲を提案する
+ * **話者ごとの自動選択範囲を提案します。**<br>
+ * 各話者に最低1つの手動選択範囲 (アンカー) を指定し、音響イベント区間とあわせて送信してください。
  */
 export const clusterApi = <ThrowOnError extends boolean = true>(options: Options<ClusterApiData, ThrowOnError>) => {
     return (options.client ?? _heyApiClient).post<ClusterApiResponses, ClusterApiErrors, ThrowOnError>({

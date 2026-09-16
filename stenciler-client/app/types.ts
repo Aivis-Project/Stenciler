@@ -83,10 +83,17 @@ export type Region = {
 };
 
 /**
- * FireRedVAD で検出した発話区間。
- * スナップ吸着点と自動検出のセグメント候補の両方で使う。
+ * 発話検出器が識別する音響イベントの種別。
+ * speech は発話、singing は歌唱、music は BGM や伴奏を表す
  */
-export type VADSegment = {
+export type AudioEventType = 'speech' | 'singing' | 'music';
+
+/**
+ * 発話検出器が検出した音響イベント区間。
+ * スナップ吸着点と自動検出の区間候補の両方で使う。
+ */
+export type AudioEventSegment = {
+    event: AudioEventType;
     startSec: number;
     endSec: number;
     confidence: number;
@@ -115,8 +122,8 @@ export type ProjectFile = {
     speakers: Array<Pick<Speaker, 'id' | 'name' | 'color' | 'order' | 'tags'> & { kind?: SpeakerKind }>;
     /** origin は出自管理導入前の旧形式 JSON に存在しないため optional (欠落は 'manual' として読む) */
     regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec' | 'tagId'> & { origin?: RegionOrigin; trust?: RegionTrust }>;
-    /** FireRedVAD の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
-    vadSegments?: VADSegment[];
+    /** 音響イベント検出の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
+    audioEventSegments?: AudioEventSegment[];
     /** タイムライン倍率・再生速度・スナップなどの UI 設定 */
     editorSettings?: ProjectEditorSettings;
 };

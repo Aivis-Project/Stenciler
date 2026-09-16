@@ -1,7 +1,8 @@
 import { PREPROCESS_SUCCESS_SNACKBAR_TIMEOUT_SEC } from '~/constants';
-import { clusterApi as clusterAPI, preprocessApi as preprocessAPI, vadapi as vadAPI } from '~/openapi';
+import { clusterApi as clusterAPI, detectApi as detectAPI, preprocessApi as preprocessAPI } from '~/openapi';
 import {
     audioBufferSignal,
+    audioEventSegments,
     audioFile,
     audioFileHandle,
     clusteringSpeakerId,
@@ -12,7 +13,6 @@ import {
     playheadSec,
     preprocessFile,
     regions,
-    vadSegments,
 } from '~/stores/editor';
 import { fileStem } from '~/utils/format';
 import { pushHistory } from '~/utils/history';
@@ -21,32 +21,33 @@ import { decodeAudio, stopPlayback } from '~/utils/playback';
 import { createRegionId } from '~/utils/regions';
 
 import type {
+    AudioEventSegment as APIAudioEventSegment,
     ClusterResponse as APIClusterResponse,
     RegionPayload as APIRegionPayload,
-    VADSegment as APIVADSegment,
 } from '~/openapi';
-import type { FileSystemFileHandleLike, VADSegment } from '~/types';
+import type { AudioEventSegment, FileSystemFileHandleLike } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
 
 
 /**
- * VAD API を叩いて、発話区間一覧を取得する。
+ * 検出 API を叩いて、発話と歌唱・音楽の区間一覧を取得する。
  * 失敗時は呼び出し側で握り潰すために throw する
  */
-export async function loadVAD(file: File): Promise<VADSegment[]> {
+export async function loadAudioEventSegments(file: File): Promise<AudioEventSegment[]> {
     try {
-        const response = await vadAPI({
+        const response = await detectAPI({
             body: { audio: castUploadFile(file) },
             throwOnError: true,
         });
         // API payload は Python 側の命名に合わせて snake_case、画面内部は TS の慣例に合わせて lowerCamelCase に変換する
-        return response.data.map((segment: APIVADSegment) => ({
+        return response.data.map((segment: APIAudioEventSegment) => ({
+            event: segment.event,
             startSec: segment.start_sec,
             endSec: segment.end_sec,
             confidence: segment.confidence,
         }));
     } catch (error) {
-        console.error('VAD API call failed:', error);
+        console.error('Detect API call failed:', error);
         throw error;
     }
 }
@@ -58,13 +59,13 @@ export async function loadVAD(file: File): Promise<VADSegment[]> {
 export type LoadEditorAudioOptions = {
     /** あらかじめデコード済みの AudioBuffer (二重デコードを避ける) */
     decodedBuffer?: AudioBuffer;
-    /** プロジェクト JSON に保存済みの VAD 結果 (条件を満たすときだけ渡す) */
-    cachedVadSegments?: VADSegment[];
+    /** プロジェクト JSON に保存済みの検出結果 (条件を満たすときだけ渡す) */
+    cachedAudioEventSegments?: AudioEventSegment[];
 };
 
 
 /**
- * エディタ起動の準備処理: 音声デコード + VAD 実行。
+ * エディタ起動の準備処理: 音声デコード + 音響イベント検出。
  * 両方の成功後にまとめて画面状態へ反映する (失敗時は古い音声がエディタに残らない)
  */
 export async function loadEditorAudio(
@@ -74,20 +75,22 @@ export async function loadEditorAudio(
     options?: LoadEditorAudioOptions,
 ): Promise<void> {
     const decodedBuffer = options?.decodedBuffer ?? await decodeAudio(file);
-    let detectedVADSegments: VADSegment[];
-    if (options?.cachedVadSegments !== undefined) {
-        detectedVADSegments = options.cachedVadSegments;
-        showSnackbar('success', `保存済みの VAD 結果 (${detectedVADSegments.length}区間) を読み込みました。`);
+    let detectedSegments: AudioEventSegment[];
+    if (options?.cachedAudioEventSegments !== undefined) {
+        detectedSegments = options.cachedAudioEventSegments;
+        showSnackbar('success', `保存済みの検出結果 (${detectedSegments.length}区間) を読み込みました。`);
     } else {
-        detectedVADSegments = await loadVAD(file);
-        showSnackbar('success', `FireRedVAD で${detectedVADSegments.length}区間を検出しました。`);
+        detectedSegments = await loadAudioEventSegments(file);
+        const speechCount = detectedSegments.filter((segment) => segment.event === 'speech').length;
+        const otherCount = detectedSegments.length - speechCount;
+        showSnackbar('success', `発話${speechCount}区間、歌唱や音楽${otherCount}区間を検出しました。`);
     }
     // 旧音声の再生が残ったまま波形だけ新しくなると、聞こえる音と編集位置がずれる
     stopPlayback(false);
     audioFile.value = file;
     audioFileHandle.value = handle;
     audioBufferSignal.value = decodedBuffer;
-    vadSegments.value = detectedVADSegments;
+    audioEventSegments.value = detectedSegments;
     playheadSec.value = 0;
     playbackOffsetSec.value = 0;
     playbackStartSec.value = 0;
@@ -113,11 +116,11 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
         return;
     }
 
-    // 要求時点の音声・アンカー(手動リージョン)・VAD の参照を保持しておく。
-    // regions.value と vadSegments.value はどの編集操作でも新しい配列に丸ごと差し替える実装になっているため、参照が変わっていれば「処理中に何かが編集された」ことを検出できる
+    // 要求時点の音声・アンカー(手動リージョン)・検出結果の参照を保持しておく。
+    // regions.value と audioEventSegments.value はどの編集操作でも新しい配列に丸ごと差し替える実装になっているため、参照が変わっていれば「処理中に何かが編集された」ことを検出できる
     const requestAudioFile = file;
     const requestRegionsSnapshot = regions.value;
-    const requestVadSegmentsSnapshot = vadSegments.value;
+    const requestSegmentsSnapshot = audioEventSegments.value;
 
     clusteringSpeakerId.value = speakerId;
     let payload: APIClusterResponse;
@@ -134,7 +137,8 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
                             end_sec: region.endSec,
                         })),
                 ),
-                vad_segments: JSON.stringify(vadSegments.value.map((segment) => ({
+                audio_event_segments: JSON.stringify(audioEventSegments.value.map((segment) => ({
+                    event: segment.event,
                     start_sec: segment.startSec,
                     end_sec: segment.endSec,
                     confidence: segment.confidence,
@@ -150,11 +154,11 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
         clusteringSpeakerId.value = null;
     }
 
-    // 処理中に音声を切り替えた (別プロジェクトを開いた)、アンカーを編集した、VAD が再実行された、のいずれかが起きていたら、応答は現在の状態と対応しなくなっているため破棄する
+    // 処理中に音声を切り替えた (別プロジェクトを開いた)、アンカーを編集した、検出をやり直した、のいずれかが起きていたら、応答は現在の状態と対応しなくなっているため破棄する
     if (
         audioFile.value !== requestAudioFile
         || regions.value !== requestRegionsSnapshot
-        || vadSegments.value !== requestVadSegmentsSnapshot
+        || audioEventSegments.value !== requestSegmentsSnapshot
     ) {
         showSnackbar('warning', '自動検出の処理中にプロジェクトの状態が変わったため、今回の提案は破棄しました。');
         return;

@@ -18,7 +18,7 @@ import {
     scrollLeft,
     soloSpeakerIds,
     timelineWidth,
-    vadSegments,
+    audioEventSegments,
     viewportWidth,
 } from '~/stores/editor';
 import { markProjectDirty } from '~/utils/project';
@@ -578,14 +578,14 @@ export function setPlaybackRate(rate: number): void {
 
 
 /**
- * 与えた秒数に最も近い VAD 区間境界へジャンプする。
+ * 与えた秒数に最も近い音響イベント区間の境界へジャンプする。
  * Stop 解除後すぐ次の発話に戻りたい等の用途で使う想定 (現状は未使用、将来用に残す)
  */
-export function snapNearestVADBoundary(second: number): number {
-    if (isSnapEnabled.value === false || vadSegments.value.length === 0) {
+export function snapNearestEventBoundary(second: number): number {
+    if (isSnapEnabled.value === false || audioEventSegments.value.length === 0) {
         return second;
     }
-    const candidates = vadSegments.value.flatMap((segment) => [segment.startSec, segment.endSec]);
+    const candidates = audioEventSegments.value.flatMap((segment) => [segment.startSec, segment.endSec]);
     return candidates.reduce((best, candidate) => (
         Math.abs(candidate - second) < Math.abs(best - second) ? candidate : best
     ), second);

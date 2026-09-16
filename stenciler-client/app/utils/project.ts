@@ -27,13 +27,13 @@ import {
     regions,
     speakers,
     trackHeight,
-    vadSegments,
+    audioEventSegments,
 } from '~/stores/editor';
 import Utils from '~/utils';
 import { downloadBlob, isPickerAbortError } from '~/utils/picker';
 import { createRegionId } from '~/utils/regions';
 
-import type { HistorySnapshot, ProjectEditorSettings, ProjectFile, SpeakerTag, VADSegment } from '~/types';
+import type { AudioEventSegment, AudioEventType, HistorySnapshot, ProjectEditorSettings, ProjectFile, SpeakerTag } from '~/types';
 import type { SnackbarShow } from '~/utils/types';
 
 
@@ -60,15 +60,16 @@ export function isProjectDurationMatch(recordedDurationSec: number, actualDurati
 
 
 /**
- * プロジェクト JSON に保存済みの VAD 結果をそのまま使えるか判定する。
- * 音声ファイル名・音声長・VAD 配列の 3 点が揃っている旧形式以外は再実行する
+ * プロジェクト JSON に保存済みの検出結果をそのまま使えるか判定する。
+ * 音声ファイル名・音声長・音響イベント配列の 3 点が揃っていない場合は検出を再実行する
+ * (歌唱や音楽の種別を持たない旧形式の保存結果も、種別の検証で弾かれて再実行される)
  * @param project 読み込んだプロジェクト JSON
  * @param audioFileName スタート画面で選んだ音声ファイル名
  * @param actualDurationSec デコード後の音声長 (秒)
  * @returns キャッシュ利用可能なら true
  */
-export function canUseProjectVadCache(project: ProjectFile, audioFileName: string, actualDurationSec: number): boolean {
-    if (project.vadSegments === undefined || Array.isArray(project.vadSegments) === false) {
+export function canUseProjectDetectionCache(project: ProjectFile, audioFileName: string, actualDurationSec: number): boolean {
+    if (project.audioEventSegments === undefined || Array.isArray(project.audioEventSegments) === false) {
         return false;
     }
     if (project.durationSec === undefined) {
@@ -94,16 +95,19 @@ function clampNumber(value: number, min: number, max: number): number {
 
 
 /**
- * VAD セグメント 1 件の形を検証する
+ * 音響イベント区間 1 件の形を検証する。
+ * 種別を持たない旧形式の保存結果はここで弾き、検出をやり直させる
  * @param raw パース済み JSON の 1 要素
- * @returns 妥当な VADSegment なら true
+ * @returns 妥当な AudioEventSegment なら true
  */
-function isValidVadSegment(raw: unknown): raw is VADSegment {
+function isValidAudioEventSegment(raw: unknown): raw is AudioEventSegment {
     if (typeof raw !== 'object' || raw === null) {
         return false;
     }
     const segment = raw as Record<string, unknown>;
-    return typeof segment.startSec === 'number'
+    const eventTypes: AudioEventType[] = ['speech', 'singing', 'music'];
+    return eventTypes.includes(segment.event as AudioEventType)
+        && typeof segment.startSec === 'number'
         && typeof segment.endSec === 'number'
         && typeof segment.confidence === 'number'
         && segment.startSec >= 0
@@ -158,13 +162,13 @@ function validateOptionalProjectFields(rawProject: Record<string, unknown>): voi
             throw new Error('Project durationSec must be a non-negative number.');
         }
     }
-    if ('vadSegments' in rawProject && rawProject.vadSegments !== undefined) {
-        if (Array.isArray(rawProject.vadSegments) === false) {
-            throw new Error('Project vadSegments must be an array.');
+    if ('audioEventSegments' in rawProject && rawProject.audioEventSegments !== undefined) {
+        if (Array.isArray(rawProject.audioEventSegments) === false) {
+            throw new Error('Project audioEventSegments must be an array.');
         }
-        for (const segment of rawProject.vadSegments) {
-            if (isValidVadSegment(segment) === false) {
-                throw new Error('Project vadSegments contains an invalid segment.');
+        for (const segment of rawProject.audioEventSegments) {
+            if (isValidAudioEventSegment(segment) === false) {
+                throw new Error('Project audioEventSegments contains an invalid segment.');
             }
         }
     }
@@ -221,11 +225,12 @@ function buildProjectEditorSettings(): ProjectEditorSettings {
 
 
 /**
- * プロジェクト JSON へ保存する VAD 結果を現在の signal から組み立てる
- * @returns VAD セグメント配列
+ * プロジェクト JSON へ保存する検出結果を現在の signal から組み立てる
+ * @returns 音響イベント区間配列
  */
-function buildProjectVadSegments(): VADSegment[] {
-    return vadSegments.value.map((segment) => ({
+function buildProjectAudioEventSegments(): AudioEventSegment[] {
+    return audioEventSegments.value.map((segment) => ({
+        event: segment.event,
         startSec: Number(segment.startSec.toFixed(3)),
         endSec: Number(segment.endSec.toFixed(3)),
         confidence: Number(segment.confidence.toFixed(4)),
@@ -274,7 +279,7 @@ export function buildProjectFile(): ProjectFile {
                 // trust は自動検出の分割照合でのみ付与される値なので、無ければ書き出さない
                 ...(region.trust !== undefined ? { trust: region.trust } : {}),
             })),
-        vadSegments: buildProjectVadSegments(),
+        audioEventSegments: buildProjectAudioEventSegments(),
         editorSettings: buildProjectEditorSettings(),
     };
 }

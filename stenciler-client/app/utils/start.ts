@@ -2,6 +2,7 @@ import { createDefaultSpeakers, DEFAULT_PLAYBACK_RATE } from '~/constants';
 import {
     activeKeyRegions,
     audioBufferSignal,
+    audioEventSegments,
     audioFile,
     audioFileHandle,
     historyRedoStack,
@@ -24,7 +25,6 @@ import {
     startProjectFile,
     startProjectFileHandle,
     startProjectMode,
-    vadSegments,
 } from '~/stores/editor';
 import Utils from '~/utils';
 import { loadEditorAudio } from '~/utils/api';
@@ -33,7 +33,7 @@ import { decodeAudio, stopPlayback } from '~/utils/playback';
 import {
     applyProjectEditorSettings,
     applyProjectSnapshot,
-    canUseProjectVadCache,
+    canUseProjectDetectionCache,
     createProjectSnapshotFromFile,
     isProjectDurationMatch,
     normalizeDurationSec,
@@ -155,7 +155,7 @@ export async function selectStartProjectWithPicker(showSnackbar: SnackbarShow): 
 
 
 /**
- * 「エディタを開始」: 音声ロード + VAD + プロジェクト反映を atomic に実行する
+ * 「エディタを開始」: 音声ロード + 音響イベント検出 + プロジェクト反映を atomic に実行する
  */
 export async function startEditorSession(showSnackbar: SnackbarShow): Promise<void> {
     const file = startAudioFile.value;
@@ -196,13 +196,13 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
             }
         }
 
-        const cachedVadSegments = project !== null && canUseProjectVadCache(project, file.name, actualDurationSec) === true
-            ? project.vadSegments
+        const cachedAudioEventSegments = project !== null && canUseProjectDetectionCache(project, file.name, actualDurationSec) === true
+            ? project.audioEventSegments
             : undefined;
 
         await loadEditorAudio(file, startAudioFileHandle.value, showSnackbar, {
             decodedBuffer,
-            cachedVadSegments,
+            cachedAudioEventSegments,
         });
 
         if (parsedProject !== null && project !== null) {
@@ -257,7 +257,7 @@ export function returnToStartScreen(): void {
     audioFile.value = null;
     audioFileHandle.value = null;
     audioBufferSignal.value = null;
-    vadSegments.value = [];
+    audioEventSegments.value = [];
     playheadSec.value = 0;
     playbackOffsetSec.value = 0;
     playbackStartSec.value = 0;
