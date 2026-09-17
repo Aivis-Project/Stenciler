@@ -16,10 +16,6 @@ import {
 import type { AudioEventSegment } from '~/types';
 
 
-/** 発話以外の音響イベント (歌唱・音楽) を示す帯の高さ (px) */
-const NON_SPEECH_EVENT_BAND_HEIGHT_PX = 3;
-
-
 type WaveformProps = {
     speakerId: string;
 };
@@ -188,8 +184,7 @@ class WaveformPeakCache {
  *  2. 発話のない区間にうっすら暗背景を重ねる
  *  3. 主要時間グリッド
  *  4. 発話区間の境界線 (話者色の半透明)
- *  5. 発話以外の音響イベント (歌唱・音楽) を上端の帯で示す
- *  6. 波形
+ *  5. 波形
  */
 function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
     const { buffer, color, pixelsPerSecond, scrollLeft, audioEventSegmentsList, duration, cssWidth, cssHeight } = options;
@@ -261,20 +256,7 @@ function drawWaveform(canvas: HTMLCanvasElement, options: DrawOptions): void {
         }
     }
 
-    // ***** Step 5: 発話以外の音響イベントの帯 *****
-    // 歌唱や音楽の位置が分かると、提案が途切れている理由や結合されない理由を目で追える
-    // 波形を隠さないよう上端の細い帯だけに描く
-    context.fillStyle = 'rgba(240, 176, 96, 0.55)';
-    for (const segment of audioEventSegmentsList) {
-        if (segment.event === 'speech' || segment.endSec < visibleStartSec || segment.startSec > visibleEndSec) {
-            continue;
-        }
-        const startX = segment.startSec * pixelsPerSecond - scrollLeft;
-        const endX = segment.endSec * pixelsPerSecond - scrollLeft;
-        context.fillRect(startX, 0, Math.max(1, endX - startX), NON_SPEECH_EVENT_BAND_HEIGHT_PX);
-    }
-
-    // ***** Step 6: 波形 (mono に縮約して描く) *****
+    // ***** Step 5: 波形 (mono に縮約して描く) *****
     context.strokeStyle = 'rgba(251, 238, 234, 0.74)';
     context.lineWidth = 1;
     context.beginPath();
