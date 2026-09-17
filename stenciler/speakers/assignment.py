@@ -21,6 +21,8 @@ CLUSTERING_SAMPLE_RATE_HZ = 16000
 # 4秒窓は事前のチューニングで確認された安定値 (短窓は埋め込み精度低下、長窓は窓内に複数話者を含むリスクが上がる)
 # 4秒に満たない区間はゼロ詰めして同じ経路に通す。可変長で通すより短い区間の識別が安定する
 CLUSTER_WINDOW_SECONDS = 4.0
+# 埋め込みをまとめて推論するときの 1 回あたりの件数。4 秒窓 × この件数が GPU / CPU に載る作業量の上限になる
+EMBEDDING_BATCH_SIZE = 32
 
 # 同一話者の隣接リージョンを1つへ結合する最大の休止 (秒)
 # ユーザーがアノテーションし、学習や参照用データとして書き出す単位は「ひとまとまりの発話」なので、
@@ -637,10 +639,24 @@ class SpeakerAssignment:
 
         if len(ranges) == 0:
             return np.zeros((0, 1), dtype=np.float32)
-        return np.stack(
-            [SpeakerAssignment.extract_embedding(decision_audio, start_sec, end_sec) for start_sec, end_sec in ranges],
-            axis=0,
-        ).astype(np.float32)
+
+        # 窓長は全範囲で同じなので、切り出した波形を積んでまとめて推論する (1 件ずつ呼ぶより GPU の往復が減る)
+        model = SpeakerAssignment.create_speaker_embedding_model()
+        embeddings: list[NDArray[np.float32]] = []
+        for batch_start in range(0, len(ranges), EMBEDDING_BATCH_SIZE):
+            waveforms = np.stack(
+                [
+                    SpeakerAssignment.crop_window(decision_audio, start_sec, end_sec)
+                    for start_sec, end_sec in ranges[batch_start : batch_start + EMBEDDING_BATCH_SIZE]
+                ],
+                axis=0,
+            )
+            batch_tensor = torch.from_numpy(waveforms).to(model.device)
+            with torch.inference_mode():
+                embedding_tensor = model(batch_tensor).reshape(waveforms.shape[0], -1)
+                embedding_tensor = torch.nn.functional.normalize(embedding_tensor, dim=1)
+            embeddings.append(embedding_tensor.detach().cpu().numpy().astype(np.float32))
+        return np.concatenate(embeddings, axis=0)
 
     @staticmethod
     def extract_embedding(
@@ -663,25 +679,45 @@ class SpeakerAssignment:
         """
 
         model = SpeakerAssignment.create_speaker_embedding_model()
-        audio_length = len(decision_audio)
-        start_index = max(0, round(start_sec * CLUSTERING_SAMPLE_RATE_HZ))
-        end_index = min(audio_length, round(end_sec * CLUSTERING_SAMPLE_RATE_HZ))
+        waveform = SpeakerAssignment.crop_window(decision_audio, start_sec, end_sec, window_seconds)
+        batch_tensor = torch.from_numpy(waveform).unsqueeze(0).to(model.device)
+        with torch.inference_mode():
+            embedding_tensor = model(batch_tensor).squeeze(0).squeeze(0)
+            embedding_tensor = torch.nn.functional.normalize(embedding_tensor, dim=0)
+        return embedding_tensor.detach().cpu().numpy().astype(np.float32)
 
+    @staticmethod
+    def crop_window(
+        decision_audio: NDArray[np.float32],
+        start_sec: float,
+        end_sec: float,
+        window_seconds: float = CLUSTER_WINDOW_SECONDS,
+    ) -> NDArray[np.float32]:
+        """
+        指定区間の波形を、モデルに渡す固定長の窓へ切り出す。
+
+        Args:
+            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            start_sec (float): 開始時刻
+            end_sec (float): 終了時刻
+            window_seconds (float): 窓長 (秒)。窓に満たない区間はゼロ詰めし、長い区間は先頭から窓長ぶんを使う
+
+        Returns:
+            NDArray[np.float32]: 窓長ちょうどの波形
+        """
+
+        start_index = max(0, round(start_sec * CLUSTERING_SAMPLE_RATE_HZ))
+        end_index = min(len(decision_audio), round(end_sec * CLUSTERING_SAMPLE_RATE_HZ))
         # 指定窓を基準にし、短いアンカーや短い発話区間はゼロ詰めで同じモデル経路に通す
         window_length = round(window_seconds * CLUSTERING_SAMPLE_RATE_HZ)
-        waveform = decision_audio[start_index:end_index]
+        waveform = decision_audio[start_index:end_index].astype(np.float32)
         if waveform.shape[0] > window_length:
             waveform = waveform[:window_length]
         if waveform.shape[0] < window_length:
             padded_waveform = np.zeros(window_length, dtype=np.float32)
             padded_waveform[: waveform.shape[0]] = waveform
             waveform = padded_waveform
-
-        batch_tensor = torch.from_numpy(waveform.astype(np.float32)).unsqueeze(0).to(model.device)
-        with torch.inference_mode():
-            embedding_tensor = model(batch_tensor).squeeze(0).squeeze(0)
-            embedding_tensor = torch.nn.functional.normalize(embedding_tensor, dim=0)
-        return embedding_tensor.detach().cpu().numpy().astype(np.float32)
+        return waveform
 
     @staticmethod
     @lru_cache(maxsize=1)

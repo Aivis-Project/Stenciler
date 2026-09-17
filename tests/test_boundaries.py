@@ -64,7 +64,7 @@ class TestSplitAtValleys:
     @pytest.fixture
     def fake_embedding(self, monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
         """
-        `extract_embedding()` を「2.15 秒より前は話者 a、後は話者 b」のベクトルを返す偽物に差し替える。
+        `extract_embedding()` と `embed_ranges()` を「2.15 秒より前は話者 a、後は話者 b」のベクトルを返す偽物に差し替える。
         引数で「前後とも同じ話者」にも切り替えられる。
         """
 
@@ -78,7 +78,14 @@ class TestSplitAtValleys:
                 center = (start_sec + end_sec) / 2
                 return vectors['a'] if same_speaker or center < 2.15 else vectors['b']
 
+            def fake_ranges(
+                decision_audio: NDArray[np.float32], ranges: list[tuple[float, float]]
+            ) -> NDArray[np.float32]:
+                return np.stack([fake(decision_audio, start_sec, end_sec) for start_sec, end_sec in ranges], axis=0)
+
+            # 1 件ずつの抽出と範囲の一括抽出の両方を同じ偽物にし、実装がどちらを呼んでも同じベクトルになるようにする
             monkeypatch.setattr(SpeakerAssignment, 'extract_embedding', staticmethod(fake))
+            monkeypatch.setattr(SpeakerAssignment, 'embed_ranges', staticmethod(fake_ranges))
 
         # テスト側からも同じ話者ベクトルでアンカー集合を作れるように、fixture の属性で公開する
         install.vectors = vectors  # type: ignore[attr-defined]

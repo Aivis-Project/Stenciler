@@ -131,11 +131,13 @@ class SpeechBoundaries:
             # 直前の分割位置から最小の片の長さを確保できない谷は飛ばす
             if valley_sec - last_cut_sec < VALLEY_MIN_PIECE_SECONDS or end_sec - valley_sec < VALLEY_MIN_PIECE_SECONDS:
                 continue
-            left = SpeakerAssignment.extract_embedding(
-                decision_audio, max(last_cut_sec, valley_sec - VALLEY_PROBE_SECONDS), valley_sec
-            )
-            right = SpeakerAssignment.extract_embedding(
-                decision_audio, valley_sec, min(end_sec, valley_sec + VALLEY_PROBE_SECONDS)
+            # 前後の片は直前の分割位置に依存するので谷ごとに順に決めるが、片の対は 1 回の推論にまとめる
+            left, right = SpeakerAssignment.embed_ranges(
+                decision_audio,
+                [
+                    (max(last_cut_sec, valley_sec - VALLEY_PROBE_SECONDS), valley_sec),
+                    (valley_sec, min(end_sec, valley_sec + VALLEY_PROBE_SECONDS)),
+                ],
             )
             left_speaker, left_margin, _ = pool.vote(left, exclude_segment_index)
             right_speaker, right_margin, _ = pool.vote(right, exclude_segment_index)
@@ -157,8 +159,9 @@ class SpeechBoundaries:
         # 類似度の絶対値も返し、呼び出し側が区間単位の割当と同じ下限を断片にも課せるようにする
         fragments: list[tuple[float, float, str | None, float, float]] = []
         bounds = [start_sec, *cut_points, end_sec]
-        for fragment_start_sec, fragment_end_sec in itertools.pairwise(bounds):
-            embedding = SpeakerAssignment.extract_embedding(decision_audio, fragment_start_sec, fragment_end_sec)
+        fragment_ranges = list(itertools.pairwise(bounds))
+        fragment_embeddings = SpeakerAssignment.embed_ranges(decision_audio, fragment_ranges)
+        for (fragment_start_sec, fragment_end_sec), embedding in zip(fragment_ranges, fragment_embeddings, strict=True):
             speaker_id, margin, top_similarity = pool.vote(embedding, exclude_segment_index)
             fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin, top_similarity))
         return fragments
