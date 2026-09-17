@@ -149,21 +149,63 @@ export async function ensureAudioContext(): Promise<AudioContext> {
  * @returns 元音声のサンプルレートで復号した音声バッファ
  */
 export async function decodeAudio(file: File): Promise<AudioBuffer> {
-    // メタデータの解析器は音声を読み込むときにだけロードする
-    const { parseBlob } = await import('music-metadata');
-    const metadata = await parseBlob(file, { skipCovers: true });
-    const sampleRate = metadata.format.sampleRate;
+    const arrayBuffer = await file.arrayBuffer();
+    const header = new DataView(arrayBuffer);
+    let sampleRate: number | undefined;
+    let isSigned16BitPCM = false;
+
+    // RIFF または RF64 で始まる WAVE ファイルを判定する
+    const isWave = header.byteLength >= 12
+        && (header.getUint32(0) === 0x52494646 || header.getUint32(0) === 0x52463634)
+        && header.getUint32(8) === 0x57415645;
+    // music-metadata 11.15.0 は RF64 を解析できず、fact チャンクのある PCM も非可逆圧縮と判定する
+    // WAV は RIFF / RF64 共通の fmt チャンクから、デコードに必要なサンプルレートと PCM の種別だけを読む
+    // ref: https://tech.ebu.ch/docs/tech/tech3306v1_1.pdf
+    if (isWave === true) {
+        for (let chunkOffset = 12; chunkOffset + 8 <= header.byteLength;) {
+            const chunkSize = header.getUint32(chunkOffset + 4, true);
+            const dataOffset = chunkOffset + 8;
+            // 宣言されたチャンクが途中で切れている場合は、下の読み込みエラーとして扱う
+            if (dataOffset + chunkSize > header.byteLength) {
+                break;
+            }
+            // fmt チャンクの先頭16バイトは、通常の PCM と拡張形式で共通
+            if (header.getUint32(chunkOffset) === 0x666d7420 && chunkSize >= 16) {
+                const formatTag = header.getUint16(dataOffset, true);
+                const bitsPerSample = header.getUint16(dataOffset + 14, true);
+                sampleRate = header.getUint32(dataOffset + 4, true);
+                let isPCM = formatTag === 0x0001;
+                // WAVE_FORMAT_EXTENSIBLE はサブフォーマットの GUID で整数 PCM を識別する
+                // ref: https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/converting-between-format-tags-and-subformat-guids
+                if (formatTag === 0xfffe && chunkSize >= 40 && header.getUint16(dataOffset + 16, true) >= 22) {
+                    const subFormat = new Uint8Array(arrayBuffer, dataOffset + 24, 16);
+                    // KSDATAFORMAT_SUBTYPE_PCM: 00000001-0000-0010-8000-00aa00389b71 (先頭3フィールドはリトルエンディアン)
+                    isPCM = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]
+                        .every((value, index) => subFormat[index] === value);
+                }
+                isSigned16BitPCM = isPCM === true && bitsPerSample === 16;
+                break;
+            }
+            // fmt より前の付加情報を飛ばし、奇数長のチャンクに付く1バイトの余白も含めて次へ進む
+            chunkOffset = dataOffset + chunkSize + chunkSize % 2;
+        }
+    } else {
+        // メタデータの解析器は音声を読み込むときにだけロードする
+        const { parseBlob } = await import('music-metadata');
+        const metadata = await parseBlob(file, { skipCovers: true });
+        sampleRate = metadata.format.sampleRate;
+        isSigned16BitPCM = metadata.format.lossless === true && metadata.format.bitsPerSample === 16;
+    }
     if (sampleRate === undefined) {
         throw new Error('音声のサンプルレートを取得できませんでした。FLAC / WAV / MP3 の音声ファイルを選択してください。');
     }
     // デコードだけに使うため、レンダリング用の長さは最小限にする
     const context = new OfflineAudioContext(1, 1, sampleRate);
-    const arrayBuffer = await file.arrayBuffer();
     const buffer = await context.decodeAudioData(arrayBuffer);
     // Chromium は符号付き 16bit PCM の正側を 32767、負側を 32768 で割って float にする
     // 元の整数値を復元して共通の倍率へ揃え、16bit 素材の切り出しと 24bit 書き出しで値を変えない
     // ref: https://chromium.googlesource.com/chromium/src/+/refs/heads/main/media/base/audio_sample_types.h
-    if (metadata.format.lossless === true && metadata.format.bitsPerSample === 16) {
+    if (isSigned16BitPCM === true) {
         for (let channelIndex = 0; channelIndex < buffer.numberOfChannels; channelIndex += 1) {
             const samples = buffer.getChannelData(channelIndex);
             for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
