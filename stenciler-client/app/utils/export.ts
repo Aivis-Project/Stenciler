@@ -393,11 +393,15 @@ function concatenateAudioBuffersWithSilence(audioBuffers: AudioBuffer[], between
 
 
 /**
- * 出力単位 (単区間または隣接マージ済み) を FLAC バイナリへエンコードする
+ * 出力単位 (単区間または隣接マージ済み) を FLAC バイナリへエンコードする。
+ * @param buffer 元音声
+ * @param unit 切り出す区間
+ * @param bitDepth 保存するビット深度
+ * @returns FLAC バイナリ
  */
-function encodeSegmentUnitToFLAC(buffer: AudioBuffer, unit: SegmentExportUnit): Uint8Array {
+function encodeSegmentUnitToFLAC(buffer: AudioBuffer, unit: SegmentExportUnit, bitDepth: 16 | 24): Uint8Array {
     const concatenatedBuffer = concatenateSegmentsWithGapSilence(buffer, unit.segments);
-    return encodeAudioBufferToFLAC(concatenatedBuffer, 0, concatenatedBuffer.duration);
+    return encodeAudioBufferToFLAC(concatenatedBuffer, 0, concatenatedBuffer.duration, bitDepth);
 }
 
 
@@ -407,11 +411,13 @@ function encodeSegmentUnitToFLAC(buffer: AudioBuffer, unit: SegmentExportUnit): 
  * @param showSnackbar 通知表示用コールバック
  * @param filter 書き出し対象フィルタ。省略時は全話者・全タグを対象とする
  * @param mode `segments` は短ギャップ隣接区間を連結、`segments-strict` は 1 区間 1 ファイル
+ * @param bitDepth 保存するビット深度
  */
 export async function exportSegmentZip(
     showSnackbar: SnackbarShow,
     filter?: ExportFilter,
     mode: 'segments' | 'segments-strict' = 'segments',
+    bitDepth: 16 | 24 = 16,
 ): Promise<void> {
     if (isExporting.value === true) {
         return;
@@ -476,7 +482,7 @@ export async function exportSegmentZip(
             // overlapped 側のファイル名には被り率を付け、フォルダをフラット化しても混入度合いが追えるようにする
             const overlapPercent = isOverlapped === true ? formatOverlapPercent(overlapInfo.overlapRatio) : null;
             const flacName = buildSegmentExportFilename(nextLocalIndex, exportStartSec, exportEndSec, overlapPercent);
-            const flacData = encodeSegmentUnitToFLAC(buffer, unit);
+            const flacData = encodeSegmentUnitToFLAC(buffer, unit, bitDepth);
             // 話者フォルダの中をさらにタグ別にサブフォルダ化することで、書き出し後の TTS 学習素材選別を機械化しやすくする
             zip.folder(finalFolderName)?.file(flacName, flacData);
 
@@ -591,8 +597,13 @@ function resolveTagFolderName(speakerId: string, tagId: string | null): string |
  *
  * @param showSnackbar 通知表示用コールバック
  * @param filter 書き出し対象フィルタ。省略時は全話者・全タグを対象とする
+ * @param bitDepth 保存するビット深度
  */
-export async function exportConcatenatedZip(showSnackbar: SnackbarShow, filter?: ExportFilter): Promise<void> {
+export async function exportConcatenatedZip(
+    showSnackbar: SnackbarShow,
+    filter?: ExportFilter,
+    bitDepth: 16 | 24 = 16,
+): Promise<void> {
     if (isExporting.value === true) {
         return;
     }
@@ -631,7 +642,7 @@ export async function exportConcatenatedZip(showSnackbar: SnackbarShow, filter?:
                 EXPORT_CONCATENATED_BETWEEN_UTTERANCE_SILENCE_SEC,
             );
             const outputName = `${String(speaker.order + 1).padStart(2, '0')}_${sanitizeExportFilenameStem(speaker.name, `speaker_${speaker.order + 1}`)}.flac`;
-            const flacData = await encodeAudioBufferToFLAC(concatenatedBuffer, 0, concatenatedBuffer.duration);
+            const flacData = encodeAudioBufferToFLAC(concatenatedBuffer, 0, concatenatedBuffer.duration, bitDepth);
             zip.file(outputName, flacData);
         }
         if (exportedSpeakerCount === 0) {

@@ -61,8 +61,10 @@ export default function ExportFilterDialog() {
 
     // ダイアログ内のローカル signal: 書き出しモードと、話者ごとに ON のタグ ID 集合
     const modeRef = useRef(signal<ExportMode>('segments'));
+    const bitDepthRef = useRef(signal<16 | 24>(16));
     const filterRef = useRef(signal<ExportFilter>({ speakerTagSelections: new Map() }));
     const mode = modeRef.current;
+    const bitDepth = bitDepthRef.current;
     const filter = filterRef.current;
 
     // 現在の選択で書き出した場合の「重なりなし / 重なりあり」件数。書き出し前の最終検収として常時表示する
@@ -74,6 +76,7 @@ export default function ExportFilterDialog() {
         if (isExportDialogOpen.value === true) {
             filter.value = buildDefaultExportFilter();
             mode.value = 'segments';
+            bitDepth.value = 16;
         }
         // 開閉トリガーは isExportDialogOpen の値変化なので、それだけを依存に持たせる
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -123,9 +126,9 @@ export default function ExportFilterDialog() {
             return;
         }
         if (mode.value === 'concatenated') {
-            await exportConcatenatedZip(showSnackbar, filter.value);
+            await exportConcatenatedZip(showSnackbar, filter.value, bitDepth.value);
         } else {
-            await exportSegmentZip(showSnackbar, filter.value, mode.value);
+            await exportSegmentZip(showSnackbar, filter.value, mode.value, bitDepth.value);
         }
         // 書き出し成否に関わらずダイアログは閉じる (失敗時のメッセージは Snackbar に出す)
         closeDialog();
@@ -181,6 +184,20 @@ export default function ExportFilterDialog() {
                         <p className={styles['export-filter-dialog__mode-description']}>
                             {exportModeDescriptions[mode.value]}
                         </p>
+                        <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+                            <span>音声の精度</span>
+                            <RadioGroup
+                                aria-label="FLAC のビット深度"
+                                orientation="horizontal"
+                                size="sm"
+                                value={String(bitDepth.value)}
+                                onValueChange={(value) => { bitDepth.value = value === '24' ? 24 : 16; }}
+                                isDisabled={isExporting.value}
+                            >
+                                <Radio value="16">16bit (標準)</Radio>
+                                <Radio value="24">24bit (元音声の精度を保持)</Radio>
+                            </RadioGroup>
+                        </div>
                     </div>
 
                     {/* ***** 話者 × タグ ツリー ***** */}

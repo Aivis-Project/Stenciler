@@ -25,6 +25,7 @@
         "framer-motion": "^12.34.5",
         "jszip": "^3.10.1",
         "libflacjs": "^5.6.0",
+        "music-metadata": "^11.15.0",
         "nanoid": "^5.1.11",
         "react": "^19.2.1",
         "react-dom": "^19.2.1",

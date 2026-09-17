@@ -143,13 +143,37 @@ export async function ensureAudioContext(): Promise<AudioContext> {
 
 
 /**
- * 与えられた音声ファイルを AudioBuffer にデコードする。
- * 元の ArrayBuffer は decodeAudioData が内部的に detach するため、コピーしてから渡す
+ * 元音声のサンプルレートを保った編集用 AudioBuffer へデコードする。
+ * 再生デバイスへのリサンプルは AudioBufferSourceNode に任せ、書き出しに使う波形を保持する。
+ * @param file 読み込む音声ファイル
+ * @returns 元音声のサンプルレートで復号した音声バッファ
  */
 export async function decodeAudio(file: File): Promise<AudioBuffer> {
-    const context = await ensureAudioContext();
+    // メタデータの解析器は音声を読み込むときにだけロードする
+    const { parseBlob } = await import('music-metadata');
+    const metadata = await parseBlob(file, { skipCovers: true });
+    const sampleRate = metadata.format.sampleRate;
+    if (sampleRate === undefined) {
+        throw new Error('音声のサンプルレートを取得できませんでした。FLAC / WAV / MP3 の音声ファイルを選択してください。');
+    }
+    // デコードだけに使うため、レンダリング用の長さは最小限にする
+    const context = new OfflineAudioContext(1, 1, sampleRate);
     const arrayBuffer = await file.arrayBuffer();
-    return await context.decodeAudioData(arrayBuffer.slice(0));
+    const buffer = await context.decodeAudioData(arrayBuffer);
+    // Chromium は符号付き 16bit PCM の正側を 32767、負側を 32768 で割って float にする
+    // 元の整数値を復元して共通の倍率へ揃え、16bit 素材の切り出しと 24bit 書き出しで値を変えない
+    // ref: https://chromium.googlesource.com/chromium/src/+/refs/heads/main/media/base/audio_sample_types.h
+    if (metadata.format.lossless === true && metadata.format.bitsPerSample === 16) {
+        for (let channelIndex = 0; channelIndex < buffer.numberOfChannels; channelIndex += 1) {
+            const samples = buffer.getChannelData(channelIndex);
+            for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex += 1) {
+                if (samples[sampleIndex] > 0) {
+                    samples[sampleIndex] = Math.round(samples[sampleIndex] * 32767) / 32768;
+                }
+            }
+        }
+    }
+    return buffer;
 }
 
 

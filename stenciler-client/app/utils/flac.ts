@@ -6,24 +6,25 @@ import type { StreamMetadata } from 'libflacjs/dist/index.js';
 /**
  * AudioBuffer の指定区間を独立した FLAC バイナリへエンコードする。
  * libFLAC の共有メモリ上で区間ごとのエンコーダーだけを開閉し、確保領域をその都度返却する。
- *
  * @param buffer エンコード元の音声バッファ
  * @param startSec 区間の開始秒
  * @param endSec 区間の終了秒
+ * @param bitDepth 保存するビット深度
  * @returns 指定区間だけを収録した FLAC バイナリ
  */
 export function encodeAudioBufferToFLAC(
     buffer: AudioBuffer,
     startSec: number,
     endSec: number,
+    bitDepth: 16 | 24 = 16,
 ): Uint8Array {
     const startIndex = Math.max(0, Math.round(startSec * buffer.sampleRate));
     const endIndex = Math.min(buffer.length, Math.round(endSec * buffer.sampleRate));
+    // 正負とも同じ倍率で PCM へ戻し、元が整数 PCM なら丸めによる値の変化を生じさせない
+    const pcmScale = 2 ** (bitDepth - 1);
     const channelData = Array.from({ length: buffer.numberOfChannels }, (_, channelIndex) => (
         Int32Array.from(buffer.getChannelData(channelIndex).slice(startIndex, endIndex), (sample) => (
-            sample < 0
-                ? Math.max(-0x8000, Math.round(sample * 0x8000))
-                : Math.min(0x7fff, Math.round(sample * 0x7fff))
+            Math.max(-pcmScale, Math.min(pcmScale - 1, Math.round(sample * pcmScale)))
         ))
     ));
 
@@ -32,8 +33,8 @@ export function encodeAudioBufferToFLAC(
     const encoderID = FLAC.create_libflac_encoder(
         buffer.sampleRate,
         buffer.numberOfChannels,
-        16,
-        5,
+        bitDepth,
+        8,
         totalSamples,
         true,
     );

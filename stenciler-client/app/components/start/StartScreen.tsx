@@ -64,7 +64,7 @@ export default function StartScreen() {
                 await selectStartProject(droppedProject, null, showSnackbar);
             }
             if (droppedAudio === undefined && droppedProject === undefined) {
-                showSnackbar('warning', '前処理済み音声または Stenciler プロジェクト JSON をドロップしてください。');
+                showSnackbar('warning', '音声ファイルまたは Stenciler プロジェクト JSON をドロップしてください。');
             }
         } catch (error) {
             console.error('Failed to load dropped files:', error);
@@ -127,8 +127,8 @@ export default function StartScreen() {
                         <h1 className="text-3xl font-bold leading-none">Stenciler</h1>
                     </div>
                     <p className="mt-4 max-w-3xl text-sm leading-6 text-app-light">
-                        ここでは編集前の準備を行います。前処理していない音声は先に前処理を行ってください。<br/>
-                        前処理を終えたら、前処理済みの音声ファイルと、既存プロジェクトファイルまたは新規プロジェクトを選択します。
+                        編集する音声ファイルと、既存プロジェクトファイルまたは新規プロジェクトを選択します。<br/>
+                        音量を揃えたり長い無音を短くしたりする場合は、先に音声ファイルの前処理を行ってください。
                     </p>
                 </div>
 
@@ -136,9 +136,9 @@ export default function StartScreen() {
                     <div className="flex h-full flex-col rounded-lg border border-app bg-app-dark/50 p-4 text-center">
                         <div className="flex flex-1 flex-col items-center justify-center">
                             <Icon icon="solar:magic-stick-3-bold" width={30} className="text-app-primary" />
-                            <h2 className="mt-3 font-bold">前処理済み音声を用意</h2>
+                            <h2 className="mt-3 font-bold">音声を聞きやすく整える</h2>
                             <p className="mt-3 max-w-md text-sm leading-6 text-app-light">
-                                音声がまだ前処理済みでない場合は、必ず先に前処理を通してから、出力された FLAC ファイルを選択してください。
+                                音量と長い無音を調整した 16bit FLAC を作成します。元音声の精度を保って切り出す場合は、そのまま右側で音声を選択できます。
                             </p>
                             <Button
                                 className="mt-5 w-full justify-center"
@@ -157,7 +157,7 @@ export default function StartScreen() {
                             <div>
                                 <h2 className="font-bold">音声とプロジェクトを選択</h2>
                                 <p className="mt-2 text-sm leading-6 text-app-light">
-                                    前処理済み音声とプロジェクトを選択すると、エディタを開始できます。<br/>
+                                    音声とプロジェクトを選択すると、エディタを開始できます。<br/>
                                     ファイルはこの枠内へまとめてドラッグ&ドロップして選択できます。
                                 </p>
                             </div>
@@ -171,7 +171,7 @@ export default function StartScreen() {
                                 <div className="flex items-center gap-3">
                                     <Icon icon="solar:music-note-3-bold" width={22} className="text-app-primary" />
                                     <div className="min-w-0 flex-1">
-                                        <div className="text-sm font-bold">前処理済み音声ファイル</div>
+                                        <div className="text-sm font-bold">音声ファイル</div>
                                         <div className={[
                                             'truncate text-xs',
                                             startAudioFile.value === null ? 'text-app-placeholder' : 'text-app-primary',

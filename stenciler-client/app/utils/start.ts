@@ -57,7 +57,7 @@ export function selectStartAudio(file: File, handle: FileSystemFileHandleLike | 
     }
     startAudioFile.value = file;
     startAudioFileHandle.value = handle;
-    showSnackbar('success', '前処理済み音声として使用するファイルを選択しました。');
+    showSnackbar('success', '編集する音声ファイルを選択しました。');
 }
 
 
@@ -160,7 +160,7 @@ export async function selectStartProjectWithPicker(showSnackbar: SnackbarShow): 
 export async function startEditorSession(showSnackbar: SnackbarShow): Promise<void> {
     const file = startAudioFile.value;
     if (file === null) {
-        showSnackbar('warning', '前処理済み音声を選択してください。');
+        showSnackbar('warning', '編集する音声ファイルを選択してください。');
         return;
     }
     if (startProjectMode.value === 'none') {
