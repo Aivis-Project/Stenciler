@@ -46,12 +46,21 @@ class AudioPreprocessing:
     # ゲインの切り替え位置を探すときに音量を測る窓の長さ (秒)
     # 隣り合う範囲の間で最も静かな窓の位置に切り替えを置き、倍率の変化を耳に付かせない
     GAIN_SWITCH_WINDOW_SECONDS = 0.010
-    # 検出された無音 (発話や音響イベントの間) が以下以上なら短縮対象にする
+    # 無音 (発話や音響イベントの間で、実際にレベルが落ちている連続部分) が以下以上なら短縮対象にする
     ## 設計意図: 2.5秒以上の無音は冗長で、エディタ上で再生やシークを繰り返す際の作業負荷が高いため短縮する
     LONG_SILENCE_THRESHOLD_SECONDS = 2.5
     # 短縮後に残す無音の合計秒数 (中間から削り、左右にバランスして残す)
     ## 設計意図: 完全に0秒に詰めると話者交代の間が突然になり聞き取りづらいので2.0秒残す
     TRIMMED_SILENCE_SECONDS = 2.0
+    # 短縮してよい「無音」とみなす窓の上限レベル (dBFS)
+    ## 検出器の隙間にも、検出器が拾えなかった発話や、短い歌唱と誤判定して除外した喋りが残ることがある
+    ## そこで隙間の中でも実際に静かな窓だけを削る対象にし、この上限を超える窓は音があるものとして必ず残す
+    ## 通常の発話より十分に低い -50 dBFS を上限にし、発話区間が誤って無音とみなされるのを防ぐ
+    TRIM_SILENCE_MAX_LEVEL_DBFS = -50.0
+    # 隙間の中で観測した最小レベルからの余裕 (dB)。この幅までは無音の揺らぎとみなして削る対象に含める
+    TRIM_SILENCE_FLOOR_MARGIN_DB = 10.0
+    # 無音レベルの判定に使う絶対値の下限 (dBFS)。デジタル無音の音源で最小レベルが極端に低くても、この値までは無音として扱う
+    TRIM_SILENCE_ABSOLUTE_FLOOR_DBFS = -60.0
 
     @staticmethod
     def measure_loudness(audio: NDArray[np.float32], sample_rate: int) -> float:
@@ -341,7 +350,12 @@ class AudioPreprocessing:
         segments: list[AudioEventSegment],
     ) -> NDArray[np.float32]:
         """
-        2.5秒以上の無音を2.0秒へ短縮する。中間からのみ削り、左右の余韻は必ず残す。
+        検出イベントの隙間にある 2.5秒以上の無音を 2.0秒へ短縮する。中間からのみ削り、左右の余韻は必ず残す。
+
+        隙間のすべてを無音とは決めつけず、窓ごとの RMS が実際に無音レベルへ落ちている連続部分だけを短縮の対象にする。
+        検出器が拾えなかった発話や、短い歌唱と誤判定して除外した喋りが隙間に残ることがあり、それを削ると発話の途中が飛ぶためである。
+        無音レベルは「隙間で観測した最小 RMS + TRIM_SILENCE_FLOOR_MARGIN_DB」と TRIM_SILENCE_ABSOLUTE_FLOOR_DBFS の大きい方とし、
+        さらに TRIM_SILENCE_MAX_LEVEL_DBFS を超える窓は音があるものとして必ず残す。
 
         Args:
             audio (NDArray[np.float32]): mono 音声
@@ -359,50 +373,80 @@ class AudioPreprocessing:
         if len(sound_ranges) == 0:
             return audio
 
-        keep_ranges: list[tuple[float, float]] = []
-        cursor_sec = 0.0
+        # 隙間の中で無音の連続部分を探すため、窓ごとの RMS を先に求めておく
+        window_seconds = AudioPreprocessing.GAIN_SWITCH_WINDOW_SECONDS
+        window_rms_db = AudioPreprocessing._compute_window_rms_db(audio, sample_rate)
         duration_sec = len(audio) / sample_rate
 
-        def append_gap(gap_start_sec: float, gap_end_sec: float) -> None:
+        # 削除する範囲 (秒) の一覧。隙間ごとに無音の連続部分を見つけ、その中央部分だけを積む
+        removed_ranges: list[tuple[float, float]] = []
+
+        def collect_removals(gap_start_sec: float, gap_end_sec: float) -> None:
             """
-            検出されたイベントの間の無音区間を、ルールに従って keep_ranges に追加する。
+            検出されたイベントの間の隙間から、実際に無音で LONG_SILENCE_THRESHOLD_SECONDS 以上続く部分の中央を削除範囲に加える。
             """
 
-            gap_duration_sec = gap_end_sec - gap_start_sec
-            # 閾値未満ならそのまま全部残す (短い間は文脈として重要)
-            if gap_duration_sec < AudioPreprocessing.LONG_SILENCE_THRESHOLD_SECONDS:
-                keep_ranges.append((gap_start_sec, gap_end_sec))
+            # 閾値未満の隙間は、無音であっても文脈として重要なのでそのまま全部残す
+            if gap_end_sec - gap_start_sec < AudioPreprocessing.LONG_SILENCE_THRESHOLD_SECONDS:
+                return
+            first_window = int(gap_start_sec / window_seconds)
+            last_window = min(len(window_rms_db), int(gap_end_sec / window_seconds))
+            if last_window <= first_window:
                 return
 
-            # 長い無音は「中間から」だけ削って2.0秒に縮める
-            ## 設計意図: 検出されきれてない余韻があるかもしれないので、
-            ## 境界をバッサリ切って人工無音を挟むのは NG。中間から削れば左右の余韻が必ず温存される
-            # 例: 10秒無音 → 中間から 8秒削る → 左 1.0秒 + 右 1.0秒 =2.0秒残る
-            # 残したい合計は TRIMMED_SILENCE_SECONDS (2.0秒) なので、左右にそれぞれ 1.0秒ずつ残す
+            # 無音レベルは隙間ごとに決める。ノイズフロアが高い音源でも上限レベルを超える窓は削らない
+            gap_rms_db = window_rms_db[first_window:last_window]
+            silence_level_db = min(
+                max(
+                    float(np.min(gap_rms_db)) + AudioPreprocessing.TRIM_SILENCE_FLOOR_MARGIN_DB,
+                    AudioPreprocessing.TRIM_SILENCE_ABSOLUTE_FLOOR_DBFS,
+                ),
+                AudioPreprocessing.TRIM_SILENCE_MAX_LEVEL_DBFS,
+            )
+            is_silent = gap_rms_db <= silence_level_db
+
+            # 無音の窓が連続する部分を走査し、十分長い部分だけ「中間から」削って 2.0秒に縮める
+            ## 設計意図: 検出されきれてない余韻があるかもしれないので、境界をバッサリ切って人工無音を挟むのは NG
+            ## 中間から削れば左右の余韻が必ず温存される。例: 10秒無音 → 中間から 8秒削る → 左 1.0秒 + 右 1.0秒 = 2.0秒残る
             keep_each_side_sec = AudioPreprocessing.TRIMMED_SILENCE_SECONDS / 2.0
-            keep_ranges.append((gap_start_sec, gap_start_sec + keep_each_side_sec))
-            keep_ranges.append((gap_end_sec - keep_each_side_sec, gap_end_sec))
+            run_start: int | None = None
+            for offset in range(len(is_silent) + 1):
+                # 無音の窓が続いている間は連続部分の開始位置だけ覚えておく
+                if offset < len(is_silent) and bool(is_silent[offset]) is True:
+                    if run_start is None:
+                        run_start = offset
+                    continue
+                if run_start is None:
+                    continue
+                run_start_sec = (first_window + run_start) * window_seconds
+                run_end_sec = (first_window + offset) * window_seconds
+                run_start = None
+                if run_end_sec - run_start_sec < AudioPreprocessing.LONG_SILENCE_THRESHOLD_SECONDS:
+                    continue
+                removed_ranges.append((run_start_sec + keep_each_side_sec, run_end_sec - keep_each_side_sec))
 
+        cursor_sec = 0.0
         for start_sec, end_sec in sound_ranges:
-            # ひとつ前の音の末尾 (cursor) から今回の音の頭までを「無音区間」として扱う
-            gap_start_sec = cursor_sec
-            gap_end_sec = max(min(start_sec, duration_sec), gap_start_sec)
-            append_gap(gap_start_sec, gap_end_sec)
-
-            # 音のある範囲は無条件にそのまま残す
-            keep_ranges.append((max(start_sec, 0.0), min(end_sec, duration_sec)))
+            # ひとつ前の音の末尾 (cursor) から今回の音の頭までを「隙間」として扱う
+            collect_removals(cursor_sec, max(min(start_sec, duration_sec), cursor_sec))
             cursor_sec = max(cursor_sec, end_sec)
 
         # 最終イベント以降の末尾余白も同じ規則で扱う
         if cursor_sec < duration_sec:
-            append_gap(cursor_sec, duration_sec)
+            collect_removals(cursor_sec, duration_sec)
 
+        # 削除範囲以外をそのままつなぐ
         chunks: list[NDArray[np.float32]] = []
-        for start_sec, end_sec in keep_ranges:
-            start_index = max(0, round(start_sec * sample_rate))
-            end_index = min(len(audio), round(end_sec * sample_rate))
+        keep_start_sec = 0.0
+        for removed_start_sec, removed_end_sec in removed_ranges:
+            start_index = max(0, round(keep_start_sec * sample_rate))
+            end_index = min(len(audio), round(removed_start_sec * sample_rate))
             if end_index > start_index:
                 chunks.append(audio[start_index:end_index])
+            keep_start_sec = removed_end_sec
+        start_index = max(0, round(keep_start_sec * sample_rate))
+        if len(audio) > start_index:
+            chunks.append(audio[start_index:])
 
         if len(chunks) == 0:
             return audio

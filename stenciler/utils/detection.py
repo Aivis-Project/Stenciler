@@ -6,7 +6,7 @@ from typing import Any, cast
 
 import numpy as np
 import torch
-from fireredvad import FireRedAed, FireRedAedConfig
+from fireredvad import FireRedAed, FireRedAedConfig, FireRedVad, FireRedVadConfig
 from huggingface_hub import snapshot_download
 from numpy.typing import NDArray
 
@@ -29,10 +29,20 @@ DETECTION_MIN_EVENT_FRAMES = 12
 # 下流で結合するのはいつでもできるが、検出器の内側で吸収された休止は後から復元できない
 DETECTION_MIN_SILENCE_FRAMES = 5
 
-# 歌唱・音楽として採用する最小の長さ (秒)
-# 歌唱や BGM は普通 10 秒以上続くので、それより短い検出は発話の合間の残響や効果音を拾った偽陽性である可能性が高い
+# 歌唱・音楽としてそのまま採用する最小の長さ (秒)
+# 歌唱や BGM は普通 10 秒以上続くので、それより短い検出は発話の合間の残響や効果音、歌うような喋り方を拾った偽陽性である可能性が高い
 # 偽陽性を残すと、リージョンの結合とゲインの区切りが本来ひとまとまりの発話の途中で切れる
+# ただし単に捨てると、その範囲は下流から「音のない隙間」に見えて無音短縮で削られるので、通常版の VAD で発話かどうかを判定し直す
 NON_SPEECH_MIN_DURATION_SECONDS = 10.0
+
+# 短い歌唱・音楽を通常版 VAD で判定し直すときに、範囲の前後へ足す余白 (秒)
+# 音響イベント検出器の境界は歌唱と判定した瞬間で切れているので、その前後の発話のつながりも VAD に見せる
+NON_SPEECH_RECHECK_MARGIN_SECONDS = 1.0
+
+# 隣り合う短い歌唱・音楽を 1 つの範囲にまとめる隙間の上限 (秒)
+# 検出器は歌唱の周りを細切れに返すことが多く、細切れのまま個別に見ると本物の歌唱まで短い偽陽性に見える
+# まとめた範囲が NON_SPEECH_MIN_DURATION_SECONDS 以上なら本物の歌唱・音楽として残し、それより短ければ VAD で判定し直す
+NON_SPEECH_RECHECK_MERGE_GAP_SECONDS = 1.0
 
 # 発話の先頭と終端を、子音の立ち上がりや残響の減衰に合わせて伸ばすときの設定
 # 検出器は無声子音の立ち上がりや語尾の残響の途中で区間を閉じることが多く、そのまま切り出すと語頭や語尾が欠ける
@@ -101,9 +111,11 @@ class AudioEventDetection:
                     )
                 )
 
-        # 短い歌唱・音楽の偽陽性を落としてから、発話の先頭と終端を子音の立ち上がりや残響に合わせて伸ばす
-        # 偽陽性を先に落とすのは、伸ばした境界が偽陽性の位置で止められないようにするため
-        segments = AudioEventDetection.drop_short_non_speech_segments(segments)
+        # 短い歌唱・音楽を通常版 VAD で判定し直してから、発話の先頭と終端を子音の立ち上がりや残響に合わせて伸ばす
+        # 先に判定し直すのは、伸ばした境界が偽陽性の位置で止められないようにするためと、発話と判明した範囲の境界も同じ規則で伸ばすため
+        segments = AudioEventDetection.recheck_short_non_speech_segments(
+            segments, decision_audio, AudioIO.MODEL_SAMPLE_RATE_HZ
+        )
         segments = AudioEventDetection.extend_speech_boundaries(segments, decision_audio, AudioIO.MODEL_SAMPLE_RATE_HZ)
 
         # イベント種別ごとに独立して後処理されるため、時系列順に並べ直してから返す
@@ -116,31 +128,122 @@ class AudioEventDetection:
         return segments
 
     @staticmethod
-    def drop_short_non_speech_segments(segments: list[AudioEventSegment]) -> list[AudioEventSegment]:
+    def recheck_short_non_speech_segments(
+        segments: list[AudioEventSegment],
+        audio: NDArray[np.float32],
+        sample_rate: int,
+    ) -> list[AudioEventSegment]:
         """
-        NON_SPEECH_MIN_DURATION_SECONDS に満たない歌唱・音楽の区間を偽陽性として除外する。
+        NON_SPEECH_MIN_DURATION_SECONDS に満たない歌唱・音楽の区間を、通常版 VAD (発話 / 非発話の二値) で判定し直す。
+
+        音響イベント検出器は、歌うような喋り方や笑い声、掛け声を短い歌唱として返すことがある。
+        そのまま捨てると、その範囲は下流から音のない隙間に見えて無音短縮で削られ、発話の途中が飛ぶ。
+        そこで短い歌唱・音楽の範囲だけを通常版 VAD に掛け、発話と出た部分は発話区間として採用し、発話が出なければ偽陽性として除外する。
+        ファイル全体を二値 VAD に掛けないのは、本物の歌唱や BGM を発話へ巻き込まないためで、掛け直す範囲は短い歌唱・音楽に限る。
 
         Args:
-            segments (list[AudioEventSegment]): 検出器が返した音響イベント区間
+            segments (list[AudioEventSegment]): 音響イベント検出器が返した区間
+            audio (NDArray[np.float32]): 検出に使ったのと同じ、目標ラウドネスへ揃えた mono 音声
+            sample_rate (int): audio のサンプリング周波数
 
         Returns:
-            list[AudioEventSegment]: 発話区間と、十分な長さを持つ歌唱・音楽の区間
+            list[AudioEventSegment]: 発話区間 (判定し直しで発話と分かった範囲を含む) と、十分な長さを持つ歌唱・音楽の区間
         """
 
-        kept_segments: list[AudioEventSegment] = []
-        dropped_count = 0
-        for segment in segments:
-            # 発話区間はどれだけ短くても境界情報として残す
-            if segment.event == 'speech':
-                kept_segments.append(segment)
+        # 発話区間はどれだけ短くても境界情報として残す。歌唱・音楽はまず隣り合うもの同士をまとめてから長さを判定する
+        kept_segments: list[AudioEventSegment] = [segment for segment in segments if segment.event == 'speech']
+        non_speech_segments = sorted(
+            [segment for segment in segments if segment.event != 'speech'],
+            key=lambda segment: (segment.start_sec, segment.end_sec),
+        )
+
+        # 検出器は歌唱の周りを細切れに返すので、隙間が NON_SPEECH_RECHECK_MERGE_GAP_SECONDS 未満の歌唱・音楽は 1 つの範囲として扱う
+        # 範囲の長さで本物かどうかを判定し、本物なら元の細切れの区間をそのまま残す
+        groups: list[list[AudioEventSegment]] = []
+        for segment in non_speech_segments:
+            if (
+                len(groups) > 0
+                and segment.start_sec - max(item.end_sec for item in groups[-1]) < NON_SPEECH_RECHECK_MERGE_GAP_SECONDS
+            ):
+                groups[-1].append(segment)
                 continue
-            if segment.end_sec - segment.start_sec < NON_SPEECH_MIN_DURATION_SECONDS:
+            groups.append([segment])
+        recheck_ranges: list[tuple[float, float]] = []
+        for group in groups:
+            group_start_sec = min(item.start_sec for item in group)
+            group_end_sec = max(item.end_sec for item in group)
+            if group_end_sec - group_start_sec >= NON_SPEECH_MIN_DURATION_SECONDS:
+                kept_segments.extend(group)
+                continue
+            recheck_ranges.append((group_start_sec, group_end_sec))
+        if len(recheck_ranges) == 0:
+            return kept_segments
+
+        # 短い歌唱・音楽の範囲を前後の余白ごと切り出し、通常版 VAD に掛ける
+        # 判定し直した範囲同士が重なることがあるので、得られた発話区間は後で結合する
+        detector = AudioEventDetection._create_firered_vad()
+        recovered_count = 0
+        dropped_count = 0
+        duration_sec = len(audio) / sample_rate
+        for group_start_sec, group_end_sec in recheck_ranges:
+            range_start_sec = max(0.0, group_start_sec - NON_SPEECH_RECHECK_MARGIN_SECONDS)
+            range_end_sec = min(duration_sec, group_end_sec + NON_SPEECH_RECHECK_MARGIN_SECONDS)
+            start_index = int(range_start_sec * sample_rate)
+            end_index = int(range_end_sec * sample_rate)
+            if end_index <= start_index:
                 dropped_count += 1
                 continue
-            kept_segments.append(segment)
-        if dropped_count > 0:
-            logging.info(f'Dropped short non-speech segments as false positives. dropped: {dropped_count}')
-        return kept_segments
+
+            # FireRedVad の研究実装に合わせ、float32 を int16 PCM 相当に変換して渡す
+            int16_audio = (np.clip(audio[start_index:end_index], -1.0, 1.0) * 32767.0).astype(np.int16)
+            result, probs = detector.detect(int16_audio)
+            payload = cast(dict[str, Any], result)
+            timestamps = cast(list[tuple[float, float]], payload['timestamps'])
+            frame_probs = cast(torch.Tensor, probs).numpy().reshape(-1, 1)
+            if len(timestamps) == 0:
+                dropped_count += 1
+                continue
+
+            # VAD の時刻は切り出した範囲の先頭が 0 なので、元の時間軸へ戻す
+            for local_start_sec, local_end_sec in timestamps:
+                if float(local_end_sec) <= float(local_start_sec):
+                    continue
+                kept_segments.append(
+                    AudioEventSegment(
+                        event='speech',
+                        start_sec=range_start_sec + float(local_start_sec),
+                        end_sec=range_start_sec + float(local_end_sec),
+                        confidence=AudioEventDetection._compute_confidence(
+                            frame_probs, 0, float(local_start_sec), float(local_end_sec)
+                        ),
+                    )
+                )
+            recovered_count += 1
+
+        # 判定し直しで得た発話区間は既存の発話区間と重なることがあるので、重なる発話区間同士は 1 つに結合する
+        speech_segments = sorted(
+            [segment for segment in kept_segments if segment.event == 'speech'],
+            key=lambda segment: (segment.start_sec, segment.end_sec),
+        )
+        merged_speech: list[AudioEventSegment] = []
+        for segment in speech_segments:
+            if len(merged_speech) > 0 and segment.start_sec <= merged_speech[-1].end_sec:
+                previous = merged_speech[-1]
+                merged_speech[-1] = AudioEventSegment(
+                    event='speech',
+                    start_sec=previous.start_sec,
+                    end_sec=max(previous.end_sec, segment.end_sec),
+                    confidence=max(previous.confidence, segment.confidence),
+                )
+                continue
+            merged_speech.append(segment)
+        kept_non_speech = [segment for segment in kept_segments if segment.event != 'speech']
+
+        logging.info(
+            f'Rechecked short non-speech segments with the plain VAD. '
+            f'recovered as speech: {recovered_count}, dropped as false positives: {dropped_count}'
+        )
+        return merged_speech + kept_non_speech
 
     @staticmethod
     def extend_speech_boundaries(
@@ -328,6 +431,7 @@ class AudioEventDetection:
     def _resolve_firered_aed_model_dir() -> Path:
         """
         Hugging Face から FireRedAed の重みディレクトリを取得する。
+        通常版 VAD の重みも同じスナップショットにあるので、一度の取得で両方が揃うようにしておく。
 
         Returns:
             Path: `cmvn.ark` と `model.pth.tar` を含む AED ディレクトリ
@@ -341,7 +445,7 @@ class AudioEventDetection:
         snapshot_path = Path(
             snapshot_download(
                 repo_id='FireRedTeam/FireRedVAD',
-                allow_patterns=['AED/*', 'config.yaml', 'README.md'],
+                allow_patterns=['AED/*', 'VAD/*', 'config.yaml', 'README.md'],
             )
         )
         model_dir = snapshot_path / 'AED'
@@ -374,3 +478,31 @@ class AudioEventDetection:
             merge_silence_frame=0,
         )
         return FireRedAed.from_pretrained(str(model_dir), config)
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _create_firered_vad() -> FireRedVad:
+        """
+        短い歌唱・音楽を判定し直すための、通常版 FireRedVad (発話 / 非発話の二値) の推論器を初期化する。
+
+        Returns:
+            FireRedVad: 初期化済みの FireRedVad 推論器
+
+        Raises:
+            FileNotFoundError: 必要な重みファイルが見つからない場合
+        """
+
+        # AED と同じスナップショットの VAD ディレクトリを使う (取得は `_resolve_firered_aed_model_dir()` が済ませている)
+        model_dir = AudioEventDetection._resolve_firered_aed_model_dir().parent / 'VAD'
+        if (model_dir / 'cmvn.ark').exists() is False or (model_dir / 'model.pth.tar').exists() is False:
+            raise FileNotFoundError(f'FireRedVad model files were not found. model_dir: {model_dir}')
+
+        # 境界の細かさは AED と同じ設定にし、掛け直した範囲でも同じ粒度の区間が返るようにする
+        config = FireRedVadConfig(
+            use_gpu=torch.cuda.is_available(),
+            speech_threshold=0.4,
+            min_speech_frame=DETECTION_MIN_EVENT_FRAMES,
+            min_silence_frame=DETECTION_MIN_SILENCE_FRAMES,
+            merge_silence_frame=0,
+        )
+        return FireRedVad.from_pretrained(str(model_dir), config)
