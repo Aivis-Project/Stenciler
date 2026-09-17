@@ -98,6 +98,15 @@ export async function loadEditorAudio(
 }
 
 
+// 自動検出が提案しなかった区間の理由 (API の unassigned_counts のキー) の表示名
+const UNASSIGNED_REASON_LABELS: Record<string, string> = {
+    low_margin: '話者の票が拮抗',
+    below_floor: 'どの話者にも似ていない',
+    competitor: '未登録の話者らしい',
+    no_anchor: '手がかりなし',
+};
+
+
 /**
  * 手動リージョンをアンカーにして、全話者のリージョンをまとめて自動検出する。
  * - 割当は全話者のアンカーの間の投票で決まるので、話者ごとではなくエディタ全体で 1 回実行する
@@ -227,6 +236,14 @@ export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     let message = `${additions.length}区間を自動検出結果として追加しました (${countBySpeaker})。`;
     if (removedAutoCount > 0) {
         message += `未編集だった旧提案${removedAutoCount}件を置き換えました。`;
+    }
+    // 提案しなかった区間は理由ごとに件数を添え、手動で囲うべき箇所が残っていることを伝える
+    const unassignedNote = Object.entries(payload.unassigned_counts ?? {})
+        .filter(([, count]) => count > 0)
+        .map(([reason, count]) => `${UNASSIGNED_REASON_LABELS[reason] ?? reason} ${count}`)
+        .join('・');
+    if (unassignedNote !== '') {
+        message += `提案しなかった区間: ${unassignedNote}。手動で囲うと次回の手がかりになります。`;
     }
     showSnackbar('success', message);
 }

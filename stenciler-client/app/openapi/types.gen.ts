@@ -82,6 +82,13 @@ export type ClusterResponse = {
     regions_by_speaker: {
         [key: string]: Array<RegionPayload>;
     };
+    /**
+     * Unassigned Counts
+     * 提案しなかった区間の理由ごとの件数 (low_margin / below_floor / competitor / no_anchor)
+     */
+    unassigned_counts?: {
+        [key: string]: number;
+    };
 };
 
 /**
@@ -226,5 +233,5 @@ export type ClusterApiResponses = {
 export type ClusterApiResponse = ClusterApiResponses[keyof ClusterApiResponses];
 
 export type ClientOptions = {
-    baseURL: 'http://localhost:10401' | (string & {});
+    baseURL: `${string}://${string}` | (string & {});
 };
