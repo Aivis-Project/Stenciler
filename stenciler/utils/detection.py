@@ -29,6 +29,26 @@ DETECTION_MIN_EVENT_FRAMES = 12
 # 下流で結合するのはいつでもできるが、検出器の内側で吸収された休止は後から復元できない
 DETECTION_MIN_SILENCE_FRAMES = 5
 
+# 歌唱・音楽として採用する最小の長さ (秒)
+# 歌唱や BGM は普通 10 秒以上続くので、それより短い検出は発話の合間の残響や効果音を拾った偽陽性である可能性が高い
+# 偽陽性を残すと、リージョンの結合とゲインの区切りが本来ひとまとまりの発話の途中で切れる
+NON_SPEECH_MIN_DURATION_SECONDS = 10.0
+
+# 発話の先頭と終端を、子音の立ち上がりや残響の減衰に合わせて伸ばすときの設定
+# 検出器は無声子音の立ち上がりや語尾の残響の途中で区間を閉じることが多く、そのまま切り出すと語頭や語尾が欠ける
+# 境界の外側を短い窓で追い、休止区間の無音レベルへ落ち着いた位置まで境界を送る
+## 音量を追う窓の長さ (秒)。検出器のフレーム間隔と同じ 10ms にする
+SPEECH_BOUNDARY_WINDOW_SECONDS = 0.010
+## 無音と判定するために必要な連続時間 (秒)。残響の揺らぎで一瞬だけ下がった位置で止まらないようにする
+SPEECH_BOUNDARY_HOLD_SECONDS = 0.050
+## 休止区間で観測した最小レベルからの余裕 (dB)。この幅まで下がれば残響は消えたとみなす
+SPEECH_BOUNDARY_FLOOR_MARGIN_DB = 10.0
+## 無音判定の下限レベル (dBFS)。デジタル無音の音源で 0 まで追いかけて隣の発話に届くことを防ぐ
+## 検出用の波形は目標ラウドネスへ揃えてあるので、絶対値の下限で判定できる
+SPEECH_BOUNDARY_ABSOLUTE_FLOOR_DBFS = -60.0
+## 境界を伸ばす最大の長さ (秒)。この範囲で無音に落ちなければ BGM などが続いているとみなして伸ばさない
+SPEECH_BOUNDARY_MAX_EXTENSION_SECONDS = 1.5
+
 
 class AudioEventDetection:
     """
@@ -81,6 +101,11 @@ class AudioEventDetection:
                     )
                 )
 
+        # 短い歌唱・音楽の偽陽性を落としてから、発話の先頭と終端を子音の立ち上がりや残響に合わせて伸ばす
+        # 偽陽性を先に落とすのは、伸ばした境界が偽陽性の位置で止められないようにするため
+        segments = AudioEventDetection.drop_short_non_speech_segments(segments)
+        segments = AudioEventDetection.extend_speech_boundaries(segments, decision_audio, AudioIO.MODEL_SAMPLE_RATE_HZ)
+
         # イベント種別ごとに独立して後処理されるため、時系列順に並べ直してから返す
         segments.sort(key=lambda segment: (segment.start_sec, segment.end_sec))
         speech_count = len([segment for segment in segments if segment.event == 'speech'])
@@ -89,6 +114,183 @@ class AudioEventDetection:
             f'segments: {len(segments)}, speech: {speech_count}, non_speech: {len(segments) - speech_count}'
         )
         return segments
+
+    @staticmethod
+    def drop_short_non_speech_segments(segments: list[AudioEventSegment]) -> list[AudioEventSegment]:
+        """
+        NON_SPEECH_MIN_DURATION_SECONDS に満たない歌唱・音楽の区間を偽陽性として除外する。
+
+        Args:
+            segments (list[AudioEventSegment]): 検出器が返した音響イベント区間
+
+        Returns:
+            list[AudioEventSegment]: 発話区間と、十分な長さを持つ歌唱・音楽の区間
+        """
+
+        kept_segments: list[AudioEventSegment] = []
+        dropped_count = 0
+        for segment in segments:
+            # 発話区間はどれだけ短くても境界情報として残す
+            if segment.event == 'speech':
+                kept_segments.append(segment)
+                continue
+            if segment.end_sec - segment.start_sec < NON_SPEECH_MIN_DURATION_SECONDS:
+                dropped_count += 1
+                continue
+            kept_segments.append(segment)
+        if dropped_count > 0:
+            logging.info(f'Dropped short non-speech segments as false positives. dropped: {dropped_count}')
+        return kept_segments
+
+    @staticmethod
+    def extend_speech_boundaries(
+        segments: list[AudioEventSegment],
+        audio: NDArray[np.float32],
+        sample_rate: int,
+    ) -> list[AudioEventSegment]:
+        """
+        各発話区間の先頭と終端を、休止区間の無音レベルへ落ち着く位置まで外側へ伸ばす。
+
+        検出器は無声子音の立ち上がりや語尾の残響の途中で区間を閉じることが多く、そのまま切り出すと語頭や語尾が欠ける。
+        境界の外側を短い窓ごとの RMS で追い、無音レベルが SPEECH_BOUNDARY_HOLD_SECONDS 続いた位置を新しい境界にする。
+        無音レベルは「隣のイベントまでの休止区間で観測した最小 RMS + SPEECH_BOUNDARY_FLOOR_MARGIN_DB」と SPEECH_BOUNDARY_ABSOLUTE_FLOOR_DBFS の大きい方とする。
+        隣のイベントまでに無音へ落ちなければ、音が途切れずに続いているので隣のイベントの境界まで伸ばす。
+        SPEECH_BOUNDARY_MAX_EXTENSION_SECONDS の範囲でも無音へ落ちなければ、BGM などが続いているとみなして境界は動かさない。
+        終端を先に伸ばし、その結果を次の区間の先頭側の探索範囲の上限にするので、伸ばした区間同士が重なることはない。
+
+        Args:
+            segments (list[AudioEventSegment]): 偽陽性を除外済みの音響イベント区間
+            audio (NDArray[np.float32]): 検出に使ったのと同じ、目標ラウドネスへ揃えた mono 音声
+            sample_rate (int): audio のサンプリング周波数
+
+        Returns:
+            list[AudioEventSegment]: 発話区間の先頭と終端を伸ばした音響イベント区間
+        """
+
+        # 窓ごとの RMS を dBFS で先に求めておく。無音の窓で log が発散しないよう微小値を足す
+        window_samples = max(1, round(sample_rate * SPEECH_BOUNDARY_WINDOW_SECONDS))
+        window_count = len(audio) // window_samples
+        if window_count == 0:
+            return segments
+        windowed_audio = audio[: window_count * window_samples].reshape(window_count, window_samples)
+        window_rms_db = 20.0 * np.log10(np.sqrt(np.mean(windowed_audio.astype(np.float64) ** 2, axis=1)) + 1e-9)
+
+        # 境界は窓の番号で扱い、最後に秒へ戻す
+        # 探索範囲の上限・下限には発話以外のイベントも含め、歌唱や音楽の中へ発話を伸ばさない
+        sorted_segments = sorted(segments, key=lambda segment: (segment.start_sec, segment.end_sec))
+        start_windows = np.array(
+            [round(segment.start_sec / SPEECH_BOUNDARY_WINDOW_SECONDS) for segment in sorted_segments], dtype=np.int64
+        )
+        end_windows = np.array(
+            [round(segment.end_sec / SPEECH_BOUNDARY_WINDOW_SECONDS) for segment in sorted_segments], dtype=np.int64
+        )
+
+        # ***** 終端を後ろへ伸ばす *****
+        # 自分の終端より後まで続く他のイベントのうち、最も早く始まるものの開始を上限にする
+        # そのイベントが自分と重なっていれば上限が終端より前になり、境界は動かない
+        extended_end_count = 0
+        for index, segment in enumerate(sorted_segments):
+            if segment.event != 'speech':
+                continue
+            later_starts = start_windows[end_windows > end_windows[index]]
+            next_start_window = int(later_starts.min()) if len(later_starts) > 0 else window_count
+            new_end_window = AudioEventDetection._find_silence_boundary(
+                window_rms_db, int(end_windows[index]), next_start_window, 1
+            )
+            if new_end_window is not None and new_end_window > end_windows[index]:
+                end_windows[index] = new_end_window
+                extended_end_count += 1
+
+        # ***** 先頭を前へ伸ばす *****
+        # 自分の先頭より前に始まる他のイベントのうち、最も遅く終わるものの終端を下限にする
+        # 終端は上で伸ばした後の値なので、伸ばした区間同士は重ならない
+        extended_start_count = 0
+        for index, segment in enumerate(sorted_segments):
+            if segment.event != 'speech':
+                continue
+            earlier_ends = end_windows[start_windows < start_windows[index]]
+            previous_end_window = int(earlier_ends.max()) if len(earlier_ends) > 0 else 0
+            new_start_window = AudioEventDetection._find_silence_boundary(
+                window_rms_db, int(start_windows[index]), previous_end_window, -1
+            )
+            if new_start_window is not None and new_start_window < start_windows[index]:
+                start_windows[index] = new_start_window
+                extended_start_count += 1
+
+        extended_segments: list[AudioEventSegment] = []
+        for index, segment in enumerate(sorted_segments):
+            new_start_sec = float(start_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
+            new_end_sec = float(end_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
+            # 境界が動いていない区間は検出器の値をそのまま保ち、窓への丸めで秒数がずれないようにする
+            update: dict[str, float] = {}
+            if new_start_sec < segment.start_sec:
+                update['start_sec'] = new_start_sec
+            if new_end_sec > segment.end_sec:
+                update['end_sec'] = new_end_sec
+            extended_segments.append(segment.model_copy(update=update) if len(update) > 0 else segment)
+
+        if extended_start_count > 0 or extended_end_count > 0:
+            logging.info(
+                f'Extended speech segment boundaries to the silence level. '
+                f'starts: {extended_start_count}, ends: {extended_end_count}'
+            )
+        return extended_segments
+
+    @staticmethod
+    def _find_silence_boundary(
+        window_rms_db: NDArray[np.float64],
+        boundary_window: int,
+        limit_window: int,
+        direction: int,
+    ) -> int | None:
+        """
+        発話区間の境界から外側へ窓を進め、無音レベルが SPEECH_BOUNDARY_HOLD_SECONDS 続いた位置を探す。
+
+        Args:
+            window_rms_db (NDArray[np.float64]): 窓ごとの RMS (dBFS)
+            boundary_window (int): 探索を始める境界の窓番号 (終端なら区間の終わり、先頭なら区間の始まり)
+            limit_window (int): 隣のイベントの境界の窓番号。終端探索では上限 (この窓は含まない)、先頭探索では下限 (この窓を含む)
+            direction (int): 終端を後ろへ探すなら 1、先頭を前へ探すなら -1
+
+        Returns:
+            int | None: 新しい境界の窓番号。最大伸長の範囲で無音へ落ちなかった場合は None
+        """
+
+        hold_windows = max(1, round(SPEECH_BOUNDARY_HOLD_SECONDS / SPEECH_BOUNDARY_WINDOW_SECONDS))
+        max_extension_windows = round(SPEECH_BOUNDARY_MAX_EXTENSION_SECONDS / SPEECH_BOUNDARY_WINDOW_SECONDS)
+
+        # 探索する窓の並びを方向ごとに組み立て、最大伸長で打ち切られたかを覚えておく
+        if direction > 0:
+            search_end_window = min(limit_window, boundary_window + max_extension_windows)
+            is_cut_by_max_extension = search_end_window < limit_window
+            search_windows = range(boundary_window, search_end_window)
+        else:
+            search_start_window = max(limit_window, boundary_window - max_extension_windows)
+            is_cut_by_max_extension = search_start_window > limit_window
+            search_windows = range(boundary_window - 1, search_start_window - 1, -1)
+        if len(search_windows) == 0:
+            return None
+
+        floor_db = float(np.min(window_rms_db[min(search_windows) : max(search_windows) + 1]))
+        silence_threshold_db = max(floor_db + SPEECH_BOUNDARY_FLOOR_MARGIN_DB, SPEECH_BOUNDARY_ABSOLUTE_FLOOR_DBFS)
+
+        # 無音レベルの窓が hold_windows 個続いた最初の窓を新しい境界にする
+        silent_run = 0
+        for window_index in search_windows:
+            if window_rms_db[window_index] < silence_threshold_db:
+                silent_run += 1
+                if silent_run >= hold_windows:
+                    # 終端側は無音の並びの先頭の窓、先頭側は無音の並びの直後 (区間側) の窓が境界になる
+                    if direction > 0:
+                        return window_index - hold_windows + 1
+                    return window_index + hold_windows
+            else:
+                silent_run = 0
+
+        # 隣のイベントまで音が続いていればその境界まで伸ばし、最大伸長で打ち切られた場合は動かさない
+        if is_cut_by_max_extension is True:
+            return None
+        return limit_window
 
     @staticmethod
     def _compute_confidence(
