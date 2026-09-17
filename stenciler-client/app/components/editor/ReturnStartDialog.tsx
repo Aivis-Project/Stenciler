@@ -40,6 +40,7 @@ export default function ReturnStartDialog() {
                         variant="flat"
                         startContent={isSaving.value === true ? undefined : <Icon icon="solar:diskette-bold" width={18} />}
                         isLoading={isSaving.value}
+                        isDisabled={isSaving.value}
                         onPress={() => {
                             void saveProject(showSnackbar).then((isSaved) => {
                                 // SaveFilePicker キャンセルや書き込み失敗時は確認ダイアログを開いたままにする
@@ -48,7 +49,7 @@ export default function ReturnStartDialog() {
                                 }
                             });
                         }}
-                    >保存して戻る</Button>
+                    >{isSaving.value === true ? '保存中...' : '保存して戻る'}</Button>
                     <Button
                         color={isDirty === true ? 'danger' : 'primary'}
                         variant="flat"

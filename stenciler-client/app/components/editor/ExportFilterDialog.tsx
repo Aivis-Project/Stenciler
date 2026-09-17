@@ -281,7 +281,7 @@ export default function ExportFilterDialog() {
                         isDisabled={isExporting.value}
                         startContent={isExporting.value === true ? undefined : <Icon icon="solar:export-bold" width={18} />}
                         onPress={() => void runExport()}
-                    >{isExporting.value === true ? '書き出しています' : '書き出す'}</Button>
+                    >{isExporting.value === true ? '書き出し中...' : '書き出す'}</Button>
                 </ModalFooter>
             </ModalContent>
         </Modal>

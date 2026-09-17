@@ -171,9 +171,10 @@ export default function EditorHeader() {
                     <Button
                         color="primary"
                         isLoading={isSaving.value}
+                        isDisabled={isSaving.value}
                         startContent={isSaving.value === true ? undefined : <Icon icon="solar:diskette-bold" width={18} />}
                         onPress={() => void saveProject(showSnackbar)}
-                    >保存</Button>
+                    >{isSaving.value === true ? '保存中...' : '保存'}</Button>
                 </Tooltip>
                 <Tooltip content="書き出すモード・話者・タグを選択して FLAC 音声を ZIP に固める">
                     <Button
