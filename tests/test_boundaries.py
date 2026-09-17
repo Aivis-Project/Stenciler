@@ -112,6 +112,20 @@ class TestSplitAtValleys:
 
         assert fragments == []
 
+    def test_excludes_the_parent_segment_from_the_vote(
+        self, two_speaker_audio: NDArray[np.float32], fake_embedding: Callable[[bool], None]
+    ) -> None:
+        fake_embedding(False)
+        vectors = fake_embedding.vectors  # type: ignore[attr-defined]
+        # 分割元の区間 (index 0) が話者 a の擬似アンカーになっているが、その埋め込みは話者 b のベクトル (誤った自己追認の元)
+        pool = AnchorPool(np.stack([vectors['b']]), {'a': [vectors['a']], 'b': [vectors['b']]}, {'a': [0]})
+        end_sec = len(two_speaker_audio) / CLUSTERING_SAMPLE_RATE_HZ
+
+        # 元区間を除外しないと、後半の片は a の擬似アンカーと b の手動アンカーで票が割れて分割されない
+        assert SpeechBoundaries.split_at_valleys(two_speaker_audio, 0.0, end_sec, pool) == []
+        fragments = SpeechBoundaries.split_at_valleys(two_speaker_audio, 0.0, end_sec, pool, exclude_segment_index=0)
+        assert [fragment[2] for fragment in fragments] == ['a', 'b']
+
     def test_does_not_split_without_valley(self, tone: Tone, fake_embedding: Callable[[bool], None]) -> None:
         fake_embedding(False)
         vectors = fake_embedding.vectors  # type: ignore[attr-defined]

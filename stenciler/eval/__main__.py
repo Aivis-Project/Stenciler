@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 from stenciler.schemas import AudioEventSegment, RegionPayload
 from stenciler.utils.audio_io import AudioIO
 from stenciler.utils.boundaries import SpeechBoundaries
-from stenciler.utils.clustering import COMPETITOR_SPEAKER_PREFIX, AnchorPool, SpeakerAssignment
+from stenciler.utils.clustering import AnchorPool, SpeakerAssignment
 from stenciler.utils.detection import AudioEventDetection
 
 
@@ -36,6 +36,12 @@ class GoldProject:
     """
 
     def __init__(self, project_path: Path, audio_path: Path) -> None:
+        """
+        Args:
+            project_path (Path): 手動アノテーション済みのプロジェクト JSON
+            audio_path (Path): プロジェクトが参照する音声 (JSON と同じ時間軸のもの)
+        """
+
         project: dict[str, Any] = json.loads(project_path.read_text(encoding='utf-8'))
         # 話者 ID → 表示名と、その他 (ガヤ) トラックかどうか
         self.speaker_names: dict[str, str] = {speaker['id']: speaker['name'] for speaker in project['speakers']}
@@ -76,7 +82,7 @@ class GoldProject:
                 for segment in AudioEventDetection.detect_segments(audio, sample_rate)
                 if segment.event == 'speech'
             ]
-        # 検出区間ごとの正解ラベル (話者名) と、非言語音タグの有無
+        # 検出区間ごとの正解ラベル (話者 ID。表示名は重複しうるので識別子には使わない) と、非言語音タグの有無
         self.labels: list[str | None] = []
         self.is_tagged: list[bool] = []
         for segment in self.segments:
@@ -86,7 +92,7 @@ class GoldProject:
                 if cover > best_cover:
                     best_region, best_cover = region, cover
             if best_region is not None and best_cover >= 0.5:
-                self.labels.append(self.speaker_names[best_region['speakerId']])
+                self.labels.append(best_region['speakerId'])
                 self.is_tagged.append(best_region.get('tagId') is not None)
             else:
                 self.labels.append(None)
@@ -96,18 +102,36 @@ class GoldProject:
 
     @staticmethod
     def overlap(segment: AudioEventSegment, region: dict[str, Any]) -> float:
+        """
+        検出区間と手動リージョンの重なりの長さ (秒) を返す。
+
+        Args:
+            segment (AudioEventSegment): 検出区間
+            region (dict[str, Any]): 手動リージョン (startSec / endSec を持つ)
+
+        Returns:
+            float: 重なりの長さ (重ならなければ 0)
+        """
+
         return max(
             0.0, min(segment.end_sec, float(region['endSec'])) - max(segment.start_sec, float(region['startSec']))
         )
 
     def anchors_until(self, until_sec: float, exclude_tagged: bool) -> dict[str, list[NDArray[np.float32]]]:
         """
-        冒頭 until_sec 秒までに終わる手動リージョンを、話者名ごとのアンカー埋め込みにする。
+        冒頭 until_sec 秒までに終わる手動リージョンを、話者 ID ごとのアンカー埋め込みにする。
+
+        Args:
+            until_sec (float): この秒までに終わるリージョンだけをアンカーにする
+            exclude_tagged (bool): 非言語音タグ付きのリージョンをアンカーから外すか
+
+        Returns:
+            dict[str, list[NDArray[np.float32]]]: 話者 ID ごとのアンカー埋め込み
         """
 
         payloads = [
             RegionPayload(
-                speaker_id=self.speaker_names[region['speakerId']],
+                speaker_id=region['speakerId'],
                 start_sec=float(region['startSec']),
                 end_sec=float(region['endSec']),
             )
@@ -117,12 +141,18 @@ class GoldProject:
         return SpeakerAssignment.build_manual_anchors(self.decision_audio, payloads)
 
 
-def run_assign(args: argparse.Namespace) -> None:
+def RunAssign(args: argparse.Namespace) -> None:
+    """
+    冒頭 N 秒の手動リージョンをアンカーにして、N 秒以降の検出区間の割当を評価する。
+
+    Args:
+        args (argparse.Namespace): project / audio / anchor_seconds / exclude_tagged / similarity_floor / competitors
+    """
+
     gold = GoldProject(Path(args.project), Path(args.audio))
     labeled = [index for index, label in enumerate(gold.labels) if label is not None]
-    print(
-        f'検出区間 {len(gold.segments)} 件、正解ラベル付き {len(labeled)} 件、話者 {Counter(gold.labels[i] for i in labeled)}'
-    )
+    label_counts = Counter(gold.speaker_names[gold.labels[i] or ''] for i in labeled)
+    print(f'検出区間 {len(gold.segments)} 件、正解ラベル付き {len(labeled)} 件、話者 {label_counts}')
     print(f'{"冒頭":>6s}  評価区間  精度   再現率  未割当 (理由)                       話者別の再現率')
     for anchor_seconds in [float(value) for value in args.anchor_seconds.split(',')]:
         anchors = gold.anchors_until(anchor_seconds, args.exclude_tagged)
@@ -132,11 +162,13 @@ def run_assign(args: argparse.Namespace) -> None:
         result = SpeakerAssignment.assign(
             gold.embeddings, anchors, similarity_floor=args.similarity_floor, competitor_seed_count=args.competitors
         )
+        # 評価対象はアンカー時刻以降の全検出区間。正解ラベルのない区間 (ガヤ・無音・非言語音) への提案も精度の分母に入れる
         targets = [
             index
-            for index in labeled
+            for index in range(len(gold.segments))
             if gold.segments[index].start_sec >= anchor_seconds and not (args.exclude_tagged and gold.is_tagged[index])
         ]
+        labeled_targets = [index for index in targets if gold.labels[index] is not None]
         true_positive = false_positive = 0
         reasons: Counter[str] = Counter()
         per_speaker_hit: Counter[str] = Counter()
@@ -144,21 +176,23 @@ def run_assign(args: argparse.Namespace) -> None:
         for index in targets:
             assignment = result.assignments[index]
             label = gold.labels[index]
-            assert label is not None
-            per_speaker_total[label] += 1
-            if assignment.speaker_id is None or assignment.speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX):
-                reasons[assignment.reason if assignment.speaker_id is None else 'competitor'] += 1
+            if label is not None:
+                per_speaker_total[label] += 1
+            if assignment.speaker_id is None or assignment.speaker_id in result.competitor_speaker_ids:
+                if label is not None:
+                    reasons[assignment.reason if assignment.speaker_id is None else 'competitor'] += 1
                 continue
-            if assignment.speaker_id == label:
+            if label is not None and assignment.speaker_id == label:
                 true_positive += 1
                 per_speaker_hit[label] += 1
             else:
                 false_positive += 1
         precision = true_positive / max(1, true_positive + false_positive)
-        recall = true_positive / max(1, len(targets))
-        unassigned = sum(reasons.values()) / max(1, len(targets))
+        recall = true_positive / max(1, len(labeled_targets))
+        unassigned = sum(reasons.values()) / max(1, len(labeled_targets))
         per_speaker = ' '.join(
-            f'{name}:{per_speaker_hit[name] / per_speaker_total[name]:.2f}' for name in sorted(per_speaker_total)
+            f'{gold.speaker_names[speaker_id]}:{per_speaker_hit[speaker_id] / per_speaker_total[speaker_id]:.2f}'
+            for speaker_id in sorted(per_speaker_total, key=lambda speaker_id: gold.speaker_names[speaker_id])
         )
         print(
             f'{anchor_seconds:6.0f}  {len(targets):6d}    {precision:.3f}  {recall:.3f}   '
@@ -166,11 +200,29 @@ def run_assign(args: argparse.Namespace) -> None:
         )
 
 
-def run_boundaries(args: argparse.Namespace) -> None:
+def RunBoundaries(args: argparse.Namespace) -> None:
+    """
+    区間内の話者交代を谷ベースの分割がどれだけ捉えるかと、単一話者の区間を誤って分割する割合を評価する。
+    評価する区間と重なる手動リージョンはアンカーから外す (正解の断片そのものをアンカーにすると、実運用より甘い値になる)。
+
+    Args:
+        args (argparse.Namespace): project / audio
+    """
+
     gold = GoldProject(Path(args.project), Path(args.audio))
-    anchors = gold.anchors_until(float('inf'), exclude_tagged=False)
-    result = SpeakerAssignment.assign(gold.embeddings, anchors)
-    pool = AnchorPool(gold.embeddings, anchors, result.pseudo_anchor_indices)
+    # 手動リージョンごとの埋め込みを先に取り、評価する区間ごとにそれと重ならないものだけでアンカー集合を組み直す
+    region_embeddings = SpeakerAssignment.embed_ranges(
+        gold.decision_audio, [(float(r['startSec']), float(r['endSec'])) for r in gold.manual_regions]
+    )
+
+    def pool_excluding(segment: AudioEventSegment) -> AnchorPool:
+        anchors: dict[str, list[NDArray[np.float32]]] = {}
+        for region, embedding in zip(gold.manual_regions, region_embeddings, strict=True):
+            if GoldProject.overlap(segment, region) > 0.0:
+                continue
+            anchors.setdefault(region['speakerId'], []).append(embedding)
+        result = SpeakerAssignment.assign(gold.embeddings, anchors)
+        return AnchorPool(gold.embeddings, anchors, result.pseudo_anchor_indices)
 
     # 正解の交代点: 1つの検出区間の中で、話者の違う手動リージョンが隣接している位置 (その中点)
     change_points: list[tuple[AudioEventSegment, list[float]]] = []
@@ -194,7 +246,10 @@ def run_boundaries(args: argparse.Namespace) -> None:
 
     hit = total = 0
     for segment, points in change_points:
-        fragments = SpeechBoundaries.split_at_valleys(gold.decision_audio, segment.start_sec, segment.end_sec, pool)
+        segment_index = gold.segments.index(segment)
+        fragments = SpeechBoundaries.split_at_valleys(
+            gold.decision_audio, segment.start_sec, segment.end_sec, pool_excluding(segment), segment_index
+        )
         cuts = [fragment[0] for fragment in fragments[1:]]
         for point in points:
             total += 1
@@ -202,7 +257,16 @@ def run_boundaries(args: argparse.Namespace) -> None:
     false_split = sum(
         1
         for segment in single_speaker_segments
-        if len(SpeechBoundaries.split_at_valleys(gold.decision_audio, segment.start_sec, segment.end_sec, pool)) > 1
+        if len(
+            SpeechBoundaries.split_at_valleys(
+                gold.decision_audio,
+                segment.start_sec,
+                segment.end_sec,
+                pool_excluding(segment),
+                gold.segments.index(segment),
+            )
+        )
+        > 1
     )
     print(f'交代点 {total} 箇所: 0.3 秒以内に境界を置けた割合 {hit / max(1, total):.3f}')
     print(
@@ -210,18 +274,32 @@ def run_boundaries(args: argparse.Namespace) -> None:
     )
 
 
-def run_target(args: argparse.Namespace) -> None:
+def RunTarget(args: argparse.Namespace) -> None:
+    """
+    目的の話者だけに少数のアンカーを与え、競合種で他の話者を受け止める使い方 (自動処理の想定) を評価する。
+    アンカーに選んだリージョンと重なる検出区間は、精度と再現率の母数から外す。
+
+    Args:
+        args (argparse.Namespace): project / audio / speaker / anchors / competitors / similarity_floor / trials
+    """
+
     gold = GoldProject(Path(args.project), Path(args.audio))
+    target_speaker_ids = [speaker_id for speaker_id, name in gold.speaker_names.items() if name == args.speaker]
+    if len(target_speaker_ids) != 1:
+        sys.exit(
+            f'話者名「{args.speaker}」に一致する話者が {len(target_speaker_ids)} 件あります。一意な名前を指定してください。'
+        )
+    target_speaker_id = target_speaker_ids[0]
     candidates = [
         region
         for region in gold.manual_regions
-        if gold.speaker_names[region['speakerId']] == args.speaker
+        if region['speakerId'] == target_speaker_id
         and region.get('tagId') is None
         and float(region['endSec']) - float(region['startSec']) >= 2.0
     ]
     if len(candidates) < args.anchors:
         sys.exit(f'{args.speaker} の 2 秒以上の手動リージョンが {len(candidates)} 件しかありません。')
-    gold_indices = [index for index, label in enumerate(gold.labels) if label == args.speaker]
+    gold_indices = [index for index, label in enumerate(gold.labels) if label == target_speaker_id]
     print(
         f'{args.speaker}: 正解の区間 {len(gold_indices)} 件 / 全 {len(gold.segments)} 件、アンカー候補 {len(candidates)} 件'
     )
@@ -233,7 +311,7 @@ def run_target(args: argparse.Namespace) -> None:
             gold.decision_audio,
             [
                 RegionPayload(
-                    speaker_id=args.speaker, start_sec=float(region['startSec']), end_sec=float(region['endSec'])
+                    speaker_id=target_speaker_id, start_sec=float(region['startSec']), end_sec=float(region['endSec'])
                 )
                 for region in picked
             ],
@@ -241,16 +319,22 @@ def run_target(args: argparse.Namespace) -> None:
         result = SpeakerAssignment.assign(
             gold.embeddings, anchors, similarity_floor=args.similarity_floor, competitor_seed_count=args.competitors
         )
+        # アンカーに使ったリージョンと重なる区間は答えを知っている状態なので、母数から外す
+        excluded_indices = {
+            index
+            for index, segment in enumerate(gold.segments)
+            if any(GoldProject.overlap(segment, region) > 0.0 for region in picked)
+        }
         true_positive = false_positive = 0
         for assignment in result.assignments:
-            if assignment.speaker_id != args.speaker:
+            if assignment.segment_index in excluded_indices or assignment.speaker_id != target_speaker_id:
                 continue
-            if gold.labels[assignment.segment_index] == args.speaker:
+            if gold.labels[assignment.segment_index] == target_speaker_id:
                 true_positive += 1
             else:
                 false_positive += 1
         precisions.append(true_positive / max(1, true_positive + false_positive))
-        recalls.append(true_positive / max(1, len(gold_indices)))
+        recalls.append(true_positive / max(1, len([i for i in gold_indices if i not in excluded_indices])))
     print(
         f'アンカー {args.anchors} 件 + 競合種 {args.competitors} 個、類似度下限 {args.similarity_floor}: '
         f'精度 中央値 {np.median(precisions):.3f} (最小 {min(precisions):.3f}) / 再現率 中央値 {np.median(recalls):.3f} (最小 {min(recalls):.3f})'
@@ -270,12 +354,12 @@ def main() -> None:
     )
     assign_parser.add_argument('--similarity-floor', type=float, default=0.0)
     assign_parser.add_argument('--competitors', type=int, default=0)
-    assign_parser.set_defaults(func=run_assign)
+    assign_parser.set_defaults(func=RunAssign)
 
     boundaries_parser = subparsers.add_parser('boundaries', help='区間内の話者交代の捕捉率と誤分割率')
     boundaries_parser.add_argument('project')
     boundaries_parser.add_argument('audio')
-    boundaries_parser.set_defaults(func=run_boundaries)
+    boundaries_parser.set_defaults(func=RunBoundaries)
 
     target_parser = subparsers.add_parser('target', help='目的話者だけをアンカーにしたときの取り出し精度')
     target_parser.add_argument('project')
@@ -285,7 +369,7 @@ def main() -> None:
     target_parser.add_argument('--competitors', type=int, default=5)
     target_parser.add_argument('--similarity-floor', type=float, default=0.4)
     target_parser.add_argument('--trials', type=int, default=5)
-    target_parser.set_defaults(func=run_target)
+    target_parser.set_defaults(func=RunTarget)
 
     args = parser.parse_args()
     args.func(args)

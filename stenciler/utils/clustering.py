@@ -24,7 +24,7 @@ CLUSTER_WINDOW_SECONDS = 4.0
 
 # 同一話者の隣接リージョンを1つへ結合する最大の休止 (秒)
 # ユーザーがアノテーションし、学習や参照用データとして書き出す単位は「ひとまとまりの発話」なので、
-# 検出器が残響やブレス、語尾の子音で細かく割った区間はこの段階で束ね直す。
+# 検出器が残響やブレス、語尾の子音で細かく割った区間はこの段階で束ね直す
 # 休止がこれ以上あれば別の発話として扱う
 REGION_MERGE_MAX_GAP_SECONDS = 1.0
 
@@ -44,15 +44,15 @@ ASSIGN_TOP_K = 7
 ASSIGN_MARGIN_THRESHOLD = 0.30
 
 # 擬似アンカーの反復回数の上限と、1回の反復で話者ごとに追加する擬似アンカー数の規則
-# 手動アンカーが各話者数件しかない状態から、確信度の高い区間を擬似アンカーとして取り込み、演技の幅を段階的に広げる。
+# 手動アンカーが各話者数件しかない状態から、確信度の高い区間を擬似アンカーとして取り込み、演技の幅を段階的に広げる
 # 追加数は現アンカー数の ASSIGN_GROWTH_FACTOR 倍 (最低 ASSIGN_MIN_GROWTH 件) までに抑え、誤った区間が一気に自己強化されないようにする
 ASSIGN_MAX_ROUNDS = 8
 ASSIGN_GROWTH_FACTOR = 2
 ASSIGN_MIN_GROWTH = 4
 
 # 割当先アンカーの上位 3 件との cosine の平均に課す絶対下限
-# 投票の margin は相対値なので、どの話者にも似ていない区間 (まだアンカーのない話者・モブ) でも既知の話者へ押し込まれる。
-# 下限を設けると未登場話者の区間を未割当に落とせる。Stenciler の既定は 0.0 (人が確認するので再現率を優先し、未登場話者は人がアンカーを足すことで解消する)。
+# 投票の margin は相対値なので、どの話者にも似ていない区間 (まだアンカーのない話者・モブ) でも既知の話者へ押し込まれる
+# 下限を設けると未登場話者の区間を未割当に落とせる。Stenciler の既定は 0.0 (人が確認するので再現率を優先し、未登場話者は人がアンカーを足すことで解消する)
 # 学習データの採掘のように純度を優先する用途では 0.4 程度を渡す
 ASSIGN_SIMILARITY_FLOOR = 0.0
 
@@ -103,6 +103,8 @@ class AssignmentResult:
     pseudo_anchor_indices: dict[str, list[int]] = field(default_factory=dict)
     # 自動で置いた競合種の発話区間の index
     competitor_seed_indices: list[int] = field(default_factory=list)
+    # 競合種として投票に参加した擬似的な話者の ID。手動アンカーの話者 ID と区別して、提案から外す判定に使う
+    competitor_speaker_ids: frozenset[str] = field(default_factory=frozenset)
 
 
 class AnchorPool:
@@ -115,7 +117,16 @@ class AnchorPool:
         segment_embeddings: NDArray[np.float32],
         manual_anchors: dict[str, list[NDArray[np.float32]]],
         pseudo_anchor_indices: dict[str, list[int]],
+        fixed_segment_indices: frozenset[int] = frozenset(),
     ) -> None:
+        """
+        Args:
+            segment_embeddings (NDArray[np.float32]): 発話区間ごとの L2 正規化済み埋め込み (区間数 × 次元)
+            manual_anchors (dict[str, list[NDArray[np.float32]]]): 話者 ID ごとの手動アンカー埋め込み
+            pseudo_anchor_indices (dict[str, list[int]]): 話者 ID ごとの擬似アンカー (発話区間の index)
+            fixed_segment_indices (frozenset[int]): 擬似アンカーのうち、投票で自分自身を除外しない区間の index (競合種)
+        """
+
         # 発話区間ごとの L2 正規化済み埋め込み (区間数 × 次元)。擬似アンカーはこの行列の行を指す
         self.segment_embeddings = segment_embeddings
         # 話者 ID の並び。票の配列はこの順に対応する
@@ -132,7 +143,8 @@ class AnchorPool:
             for segment_index in pseudo_anchor_indices.get(speaker_id, []):
                 rows.append(segment_embeddings[segment_index])
                 owners.append(speaker_index)
-                sources.append(segment_index)
+                # 競合種はその区間自身を代表にした擬似的な話者なので、自分の票を自分に入れてよい (除外すると区間が 1 件だけの音声で相手を失う)
+                sources.append(-1 if segment_index in fixed_segment_indices else segment_index)
         # 全アンカーを1つの行列にまとめ、投票のたびに行列積1回で類似度を出す
         self.matrix = np.stack(rows, axis=0).astype(np.float32) if len(rows) > 0 else np.zeros((0, 1), dtype=np.float32)
         self.owners = np.asarray(owners, dtype=np.int64)
@@ -255,14 +267,22 @@ class SpeakerAssignment:
             similarity_floor=similarity_floor,
             competitor_seed_count=competitor_seed_count,
         )
-        pool = AnchorPool(segment_embeddings, manual_anchors, result.pseudo_anchor_indices)
+        pool = AnchorPool(
+            segment_embeddings,
+            manual_anchors,
+            result.pseudo_anchor_indices,
+            frozenset(result.competitor_seed_indices),
+        )
 
         assigned_count = 0
         rejected_count = 0
         split_segment_count = 0
         for assignment, segment in zip(result.assignments, valid_segments, strict=True):
             # 無音を挟まない話者交代は、区間単位の投票では見えないので谷ベースの分割で先に確かめる
-            fragments = SpeechBoundaries.split_at_valleys(decision_audio, segment.start_sec, segment.end_sec, pool)
+            # 分割元の区間が擬似アンカーになっていると断片の投票が自己追認するので、元区間の index を除外して投票する
+            fragments = SpeechBoundaries.split_at_valleys(
+                decision_audio, segment.start_sec, segment.end_sec, pool, assignment.segment_index
+            )
             if len(fragments) > 1:
                 split_segment_count += 1
                 for (
@@ -274,10 +294,11 @@ class SpeakerAssignment:
                 ) in fragments:
                     if (
                         fragment_speaker_id is None
-                        or fragment_speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX)
+                        or fragment_speaker_id in result.competitor_speaker_ids
+                        or fragment_margin < ASSIGN_MARGIN_THRESHOLD
                         or fragment_similarity < similarity_floor
                     ):
-                        # 話者を特定できなかった断片や、どの話者にも似ていない断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
+                        # 話者を特定できなかった断片、票が拮抗した断片、どの話者にも似ていない断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
                         blocking_ranges.append((fragment_start_sec, fragment_end_sec))
                         rejected_count += 1
                         continue
@@ -292,7 +313,7 @@ class SpeakerAssignment:
                     assigned_count += 1
                 continue
 
-            if assignment.speaker_id is None or assignment.speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX):
+            if assignment.speaker_id is None or assignment.speaker_id in result.competitor_speaker_ids:
                 # 未割当 (margin 不足・類似度下限・競合種への割当) は提案しない。
                 # 「その他 (ガヤ)」トラックは人間が聞いて判別不能と判断した音声の置き場であり、
                 # 照合ノイズやアンカー不足という機械側の都合で判定できなかった区間を流し込むと、トラックの意味を汚染する
@@ -357,6 +378,8 @@ class SpeakerAssignment:
             f'{COMPETITOR_SPEAKER_PREFIX}{order}': [segment_index]
             for order, segment_index in enumerate(competitor_seeds)
         }
+        competitor_speaker_ids = frozenset(seed_pseudo)
+        fixed_segment_indices = frozenset(competitor_seeds)
 
         def evaluate(pool: AnchorPool) -> list[SegmentAssignment]:
             assignments: list[SegmentAssignment] = []
@@ -381,15 +404,18 @@ class SpeakerAssignment:
                 )
             return assignments
 
-        # 反復: 採用できた区間のうち票の高い順に、話者ごとに現アンカー数の 2 倍 (最低 4 件) まで擬似アンカーへ加える。
+        # 反復: 採用できた区間のうち票の高い順に、話者ごとに現アンカー数の 2 倍 (最低 4 件) まで擬似アンカーへ加える
         # 追加数の上限は誤った区間が一気に自己強化されないための歯止めで、アンカー数が変わらなくなったら打ち切る
         pseudo: dict[str, list[int]] = {speaker_id: list(indices) for speaker_id, indices in seed_pseudo.items()}
         for _ in range(max_rounds):
-            pool = AnchorPool(segment_embeddings, manual_anchors, pseudo)
+            pool = AnchorPool(segment_embeddings, manual_anchors, pseudo, fixed_segment_indices)
             assignments = evaluate(pool)
             candidates: dict[str, list[tuple[float, int]]] = {}
             for assignment in assignments:
                 if assignment.reason != 'assigned' or assignment.speaker_id is None:
+                    continue
+                # 競合種の区間は競合種の代表のままにし、既知の話者の擬似アンカーへは昇格させない (同じ区間が 2 人の代表になると投票が自己矛盾する)
+                if assignment.segment_index in fixed_segment_indices:
                     continue
                 candidates.setdefault(assignment.speaker_id, []).append(
                     (assignment.top_similarity, assignment.segment_index)
@@ -402,15 +428,17 @@ class SpeakerAssignment:
                 limit = max(current_count * ASSIGN_GROWTH_FACTOR, ASSIGN_MIN_GROWTH)
                 items.sort(reverse=True)
                 next_pseudo.setdefault(speaker_id, []).extend(index for _, index in items[:limit])
-            if {k: len(v) for k, v in next_pseudo.items()} == {k: len(v) for k, v in pseudo.items()}:
+            # 擬似アンカーの集合が入れ替わらなくなったら収束。件数だけを見ると、同じ件数で中身が入れ替わった回で古い集合を返してしまう
+            if {k: set(v) for k, v in next_pseudo.items()} == {k: set(v) for k, v in pseudo.items()}:
                 break
             pseudo = next_pseudo
 
-        pool = AnchorPool(segment_embeddings, manual_anchors, pseudo)
+        pool = AnchorPool(segment_embeddings, manual_anchors, pseudo, fixed_segment_indices)
         return AssignmentResult(
             assignments=evaluate(pool),
             pseudo_anchor_indices=pseudo,
             competitor_seed_indices=competitor_seeds,
+            competitor_speaker_ids=competitor_speaker_ids,
         )
 
     @staticmethod
@@ -549,12 +577,20 @@ class SpeakerAssignment:
             dict[str, list[NDArray[np.float32]]]: 話者 ID ごとのアンカー埋め込み群
         """
 
+        audio_seconds = len(decision_audio) / CLUSTERING_SAMPLE_RATE_HZ
         anchors_by_speaker: dict[str, list[NDArray[np.float32]]] = {}
         for region in anchor_regions:
-            if region.end_sec <= region.start_sec:
+            # 長さが無い範囲と音声の外にある範囲は、ゼロ詰めだけの埋め込みになってしまうのでアンカーにしない
+            if region.end_sec <= region.start_sec or region.start_sec >= audio_seconds:
+                logging.warning(
+                    f'Anchor region is skipped because it has no audio. speaker: {region.speaker_id}, '
+                    f'start: {region.start_sec}, end: {region.end_sec}, audio_seconds: {audio_seconds}'
+                )
                 continue
             anchors_by_speaker.setdefault(region.speaker_id, []).append(
-                SpeakerAssignment.extract_embedding(decision_audio, region.start_sec, region.end_sec)
+                SpeakerAssignment.extract_embedding(
+                    decision_audio, region.start_sec, min(region.end_sec, audio_seconds)
+                )
             )
         return anchors_by_speaker
 
@@ -665,7 +701,3 @@ class SpeakerAssignment:
         """
 
         SpeakerAssignment.create_speaker_embedding_model.cache_clear()
-
-
-# 旧名。ルーターや外部の呼び出しがこの名前を使っていた期間の互換のために残す
-SpeakerClustering = SpeakerAssignment

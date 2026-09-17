@@ -14,7 +14,7 @@ from stenciler import logging
 from stenciler.schemas import AudioEventSegment, ClusterResponse, RegionPayload
 from stenciler.utils.audio_io import AudioIO
 from stenciler.utils.audio_preprocessing import AudioPreprocessing
-from stenciler.utils.clustering import SpeakerClustering
+from stenciler.utils.clustering import SpeakerAssignment
 from stenciler.utils.detection import AudioEventDetection
 
 
@@ -235,7 +235,7 @@ async def ClusterAPI(
         waveform, sample_rate = _ReadUploadedAudio(audio)
         decision_audio = AudioIO.resample_for_model(waveform, sample_rate)
 
-        regions_by_speaker = SpeakerClustering.propose_regions(decision_audio, region_payloads, event_payloads)
+        regions_by_speaker = SpeakerAssignment.propose_regions(decision_audio, region_payloads, event_payloads)
         return ClusterResponse(regions_by_speaker=regions_by_speaker)
     except HTTPException:
         raise
@@ -246,7 +246,7 @@ async def ClusterAPI(
             detail='自動検出に渡された選択範囲または音響イベント区間の形式が不正です。',
         ) from ex
     except ValueError as ex:
-        # pydantic の ValidationError は ValueError のサブクラスなので、この節は SpeakerClustering.propose_regions が明示的に送出した「アンカーが1件もない」を捉える
+        # pydantic の ValidationError は ValueError のサブクラスなので、この節は SpeakerAssignment.propose_regions が明示的に送出した「アンカーが1件もない」を捉える
         logging.warning('[ClusterAPI] Cluster request has no usable anchors:', exc_info=ex)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

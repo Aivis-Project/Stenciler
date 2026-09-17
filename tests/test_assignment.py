@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from stenciler.schemas import RegionPayload
 from stenciler.utils.clustering import COMPETITOR_SPEAKER_PREFIX, SpeakerAssignment
 from tests.conftest import unit
 
@@ -80,10 +81,31 @@ class TestAssign:
         assert len(result.competitor_seed_indices) >= 1
         assert all(index >= 30 for index in result.competitor_seed_indices)
         assert sum(1 for assignment in result.assignments[30:] if assignment.speaker_id == 'a') <= 3
-        assert any(
-            assignment.speaker_id is not None and assignment.speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX)
-            for assignment in result.assignments[30:]
-        )
+        assert any(assignment.speaker_id in result.competitor_speaker_ids for assignment in result.assignments[30:])
+        # 競合種の区間は競合種の代表のままで、既知の話者 a の擬似アンカーには昇格しない
+        assert all(index not in result.pseudo_anchor_indices.get('a', []) for index in result.competitor_seed_indices)
+
+    def test_single_segment_without_anchors_becomes_its_own_competitor(
+        self, speaker_centers: dict[str, NDArray[np.float32]]
+    ) -> None:
+        # 手動アンカーが無く区間が 1 件だけでも、その区間は競合種として自分に投票でき、no_anchor で捨てられない
+        result = SpeakerAssignment.assign(np.stack([speaker_centers['a']]), {}, competitor_seed_count=1)
+
+        assert result.competitor_seed_indices == [0]
+        assert result.assignments[0].reason == 'assigned'
+        assert result.assignments[0].speaker_id in result.competitor_speaker_ids
+
+    def test_competitor_ids_are_reported_as_a_set_not_a_prefix(
+        self, speaker_centers: dict[str, NDArray[np.float32]], sample_around: Sampler
+    ) -> None:
+        # 実在の話者 ID が競合種の接頭辞で始まっていても、競合種の集合には入らない
+        real_speaker_id = f'{COMPETITOR_SPEAKER_PREFIX}real'
+        segments = sample_around(speaker_centers['a'], 5, 1, 0.2)
+
+        result = SpeakerAssignment.assign(segments, {real_speaker_id: [speaker_centers['a']]})
+
+        assert all(assignment.speaker_id == real_speaker_id for assignment in result.assignments)
+        assert real_speaker_id not in result.competitor_speaker_ids
 
     def test_segment_between_two_speakers_is_low_margin(self, speaker_centers: dict[str, NDArray[np.float32]]) -> None:
         # a と b のちょうど中間にある区間は、どちらの票も同程度になり margin が低い
@@ -133,8 +155,6 @@ class TestMergeAdjacentRegions:
     """`SpeakerAssignment.merge_adjacent_regions()` の結合規則。"""
 
     def test_merges_within_gap_and_keeps_lowest_trust(self) -> None:
-        from stenciler.schemas import RegionPayload
-
         regions = {
             'a': [
                 RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.0, trust='high'),

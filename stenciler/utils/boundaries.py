@@ -103,6 +103,7 @@ class SpeechBoundaries:
         start_sec: float,
         end_sec: float,
         pool: AnchorPool,
+        exclude_segment_index: int = -1,
     ) -> list[tuple[float, float, str | None, float, float]]:
         """
         発話区間を、話者が切り替わる谷で分割する。
@@ -112,6 +113,7 @@ class SpeechBoundaries:
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
             pool (AnchorPool): 話者の投票に使うアンカー集合
+            exclude_segment_index (int): この区間自身が擬似アンカーになっている場合に投票から除外する区間の index
 
         Returns:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
@@ -135,8 +137,8 @@ class SpeechBoundaries:
             right = SpeakerAssignment.extract_embedding(
                 decision_audio, valley_sec, min(end_sec, valley_sec + VALLEY_PROBE_SECONDS)
             )
-            left_speaker, left_margin, _ = pool.vote(left)
-            right_speaker, right_margin, _ = pool.vote(right)
+            left_speaker, left_margin, _ = pool.vote(left, exclude_segment_index)
+            right_speaker, right_margin, _ = pool.vote(right, exclude_segment_index)
             # 前後の片で話者が違い、片同士も似ておらず、両方の確信度が十分なときだけ交代とみなす
             if (
                 left_speaker is not None
@@ -157,6 +159,6 @@ class SpeechBoundaries:
         bounds = [start_sec, *cut_points, end_sec]
         for fragment_start_sec, fragment_end_sec in itertools.pairwise(bounds):
             embedding = SpeakerAssignment.extract_embedding(decision_audio, fragment_start_sec, fragment_end_sec)
-            speaker_id, margin, top_similarity = pool.vote(embedding)
+            speaker_id, margin, top_similarity = pool.vote(embedding, exclude_segment_index)
             fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin, top_similarity))
         return fragments

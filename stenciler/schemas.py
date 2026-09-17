@@ -21,8 +21,8 @@ class AudioEventSegment(BaseModel):
     """
 
     event: Annotated[AudioEventType, Field(description='音響イベントの種別 (speech / singing / music)')]
-    start_sec: Annotated[float, Field(ge=0.0, description='開始時刻')]
-    end_sec: Annotated[float, Field(ge=0.0, description='終了時刻')]
+    start_sec: Annotated[float, Field(ge=0.0, allow_inf_nan=False, description='開始時刻')]
+    end_sec: Annotated[float, Field(ge=0.0, allow_inf_nan=False, description='終了時刻')]
     confidence: Annotated[float, Field(ge=0.0, le=1.0, description='信頼度')]
 
 
@@ -32,8 +32,8 @@ class RegionPayload(BaseModel):
     """
 
     speaker_id: Annotated[str, Field(min_length=1, description='話者 ID')]
-    start_sec: Annotated[float, Field(ge=0.0, description='開始時刻')]
-    end_sec: Annotated[float, Field(ge=0.0, description='終了時刻')]
+    start_sec: Annotated[float, Field(ge=0.0, allow_inf_nan=False, description='開始時刻')]
+    end_sec: Annotated[float, Field(ge=0.0, allow_inf_nan=False, description='終了時刻')]
     # アンカーとして送信する既存選択範囲では未使用 (値を送らなくても既定で 'high' になる)。
     # 自動検出のレスポンスでのみ意味を持ち、分割照合を経ていない通常提案は 'high' 扱いにする
     ## pyright は Annotated 内の Field(default=...) からは既定値を拾えないため、

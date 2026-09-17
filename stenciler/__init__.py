@@ -9,11 +9,12 @@ from stenciler.schemas import AudioEventSegment, RegionPayload, RegionTrust
 from stenciler.utils.audio_io import AudioIO
 from stenciler.utils.audio_preprocessing import AudioPreprocessing
 from stenciler.utils.boundaries import SpeechBoundaries
-from stenciler.utils.clustering import AssignmentResult, SegmentAssignment, SpeakerAssignment
+from stenciler.utils.clustering import AnchorPool, AssignmentResult, SegmentAssignment, SpeakerAssignment
 from stenciler.utils.detection import AudioEventDetection
 
 
 __all__ = [
+    'AnchorPool',
     'AssignmentResult',
     'AudioEventDetection',
     'AudioEventSegment',
