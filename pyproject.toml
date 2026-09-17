@@ -10,7 +10,6 @@ dependencies = [
     "huggingface-hub>=1.19.0",
     "librosa>=0.11.0",
     "python-multipart>=0.0.32",
-    "scikit-learn",
     "soundfile>=0.13.0",
     "typer>=0.27.1",
     "uvicorn[standard]",

@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+import itertools
+from typing import TYPE_CHECKING
+
+import numpy as np
+from numpy.typing import NDArray
+
+
+if TYPE_CHECKING:
+    from stenciler.utils.clustering import AnchorPool
+
+
+# 音量の谷を探すときの窓の長さ (秒)。検出器のフレーム間隔と同じ 10ms
+VALLEY_WINDOW_SECONDS = 0.010
+# 窓ごとの RMS を平滑化する幅 (窓数)。50ms の移動平均で残響の揺らぎによる偽の谷を減らす
+VALLEY_SMOOTHING_WINDOWS = 5
+# 谷とみなす深さ (dB)。区間の中央値よりこれ以上低く、かつ前後 VALLEY_MIN_SPACING_SECONDS 以内の最大値よりこれ以上低い局所最小だけを候補にする
+# 話者交代の休止は必ずしも深くない (6dB で絞ると交代点の 3 割が候補から漏れた) ので浅めにし、平坦な音量の揺らぎは前後との差で除く
+VALLEY_DEPTH_DB = 3.0
+# 谷同士の最小間隔 (秒)。近すぎる谷は同じ休止なので、最も低い1つに絞る
+VALLEY_MIN_SPACING_SECONDS = 0.3
+# 谷の両側に確保する断片の最小長 (秒)。これより短い片は埋め込みが安定しないので分割候補にしない
+# 交代点の 4 分の 1〜3 分の 1 は区間の端から 1 秒以内にあるので、1.0 秒にするとそれらを候補から外してしまう
+VALLEY_MIN_PIECE_SECONDS = 0.5
+# 谷の前後で話者を照合する片の長さ (秒)。1.5 秒は 4 秒窓へのゼロ詰めでも話者を当てられる下限
+VALLEY_PROBE_SECONDS = 1.5
+# 谷の前後の片の埋め込み同士の cosine がこれ未満なら別話者の可能性がある
+# 交代点での前後の片の cosine は中央値 0.15・上位 4 分の 1 で 0.24 なので、0.15 で切ると半分を捨てる
+VALLEY_MAX_SAME_SPEAKER_COSINE = 0.35
+# 谷の前後の片それぞれの投票 margin がこれ以上のときだけ分割する (区間の割当と同じ基準)
+VALLEY_MIN_PIECE_MARGIN = 0.30
+# 1つの区間で試す谷の上限。長い区間で谷が多すぎるときは深い順にこの数まで見る
+VALLEY_MAX_CANDIDATES = 12
+
+
+class SpeechBoundaries:
+    """
+    無音を挟まず話者が切り替わる発話区間を、音量の谷を候補にして話者境界で分割する。
+
+    人が置く境界は RMS の谷にほぼ一致する (ゴールドとの差の中央値 0.04 秒) ので、境界の候補は埋め込みではなく音量から取る。
+    谷の前後の片をそれぞれ話者に投票させ、話者が違い・片同士が似ておらず・両方の確信度が十分なときだけ分割する。
+    """
+
+    @staticmethod
+    def find_valleys(decision_audio: NDArray[np.float32], start_sec: float, end_sec: float) -> list[float]:
+        """
+        区間内の音量の谷 (話者境界の候補) を秒で返す。
+
+        Args:
+            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            start_sec (float): 区間の開始秒
+            end_sec (float): 区間の終了秒
+
+        Returns:
+            list[float]: 谷の時刻 (深い順に最大 VALLEY_MAX_CANDIDATES 件、その後時系列順)
+        """
+
+        from stenciler.utils.clustering import CLUSTERING_SAMPLE_RATE_HZ
+
+        window_samples = max(1, round(CLUSTERING_SAMPLE_RATE_HZ * VALLEY_WINDOW_SECONDS))
+        start_index = max(0, round(start_sec * CLUSTERING_SAMPLE_RATE_HZ))
+        end_index = min(len(decision_audio), round(end_sec * CLUSTERING_SAMPLE_RATE_HZ))
+        segment = decision_audio[start_index:end_index]
+        window_count = len(segment) // window_samples
+        # 両側に最小の片を確保できない短い区間は分割候補を持たない
+        min_piece_windows = round(VALLEY_MIN_PIECE_SECONDS / VALLEY_WINDOW_SECONDS)
+        if window_count < 2 * min_piece_windows + 1:
+            return []
+
+        windowed = segment[: window_count * window_samples].reshape(window_count, window_samples).astype(np.float64)
+        rms_db = 20.0 * np.log10(np.sqrt(np.mean(windowed**2, axis=1)) + 1e-9)
+        kernel = np.ones(VALLEY_SMOOTHING_WINDOWS) / VALLEY_SMOOTHING_WINDOWS
+        smoothed = np.convolve(rms_db, kernel, mode='same')
+
+        # 区間の中央値より十分低く、前後の山からも十分下がった局所最小だけを谷にする (平坦な音量の揺らぎを除く)
+        threshold = float(np.median(smoothed)) - VALLEY_DEPTH_DB
+        spacing_windows = round(VALLEY_MIN_SPACING_SECONDS / VALLEY_WINDOW_SECONDS)
+        candidates: list[tuple[float, int]] = []
+        for index in range(min_piece_windows, window_count - min_piece_windows):
+            if smoothed[index] > threshold:
+                continue
+            if smoothed[index] > smoothed[index - 1] or smoothed[index] > smoothed[index + 1]:
+                continue
+            left_peak = float(np.max(smoothed[max(0, index - spacing_windows) : index]))
+            right_peak = float(np.max(smoothed[index + 1 : index + 1 + spacing_windows]))
+            if min(left_peak, right_peak) - smoothed[index] < VALLEY_DEPTH_DB:
+                continue
+            candidates.append((float(smoothed[index]), index))
+
+        # 近すぎる谷は同じ休止なので、深い順に採り、採った谷の周囲は捨てる
+        chosen: list[int] = []
+        for _, index in sorted(candidates):
+            if all(abs(index - other) >= spacing_windows for other in chosen):
+                chosen.append(index)
+            if len(chosen) >= VALLEY_MAX_CANDIDATES:
+                break
+        return sorted(start_sec + index * VALLEY_WINDOW_SECONDS for index in chosen)
+
+    @staticmethod
+    def split_at_valleys(
+        decision_audio: NDArray[np.float32],
+        start_sec: float,
+        end_sec: float,
+        pool: AnchorPool,
+    ) -> list[tuple[float, float, str | None, float]]:
+        """
+        発話区間を、話者が切り替わる谷で分割する。
+
+        Args:
+            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            start_sec (float): 区間の開始秒
+            end_sec (float): 区間の終了秒
+            pool (AnchorPool): 話者の投票に使うアンカー集合
+
+        Returns:
+            list[tuple[float, float, str | None, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin)。分割しない場合は空
+        """
+
+        from stenciler.utils.clustering import SpeakerAssignment
+
+        valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
+        if len(valleys) == 0:
+            return []
+
+        cut_points: list[float] = []
+        last_cut_sec = start_sec
+        for valley_sec in valleys:
+            # 直前の分割位置から最小の片の長さを確保できない谷は飛ばす
+            if valley_sec - last_cut_sec < VALLEY_MIN_PIECE_SECONDS or end_sec - valley_sec < VALLEY_MIN_PIECE_SECONDS:
+                continue
+            left = SpeakerAssignment.extract_embedding(
+                decision_audio, max(last_cut_sec, valley_sec - VALLEY_PROBE_SECONDS), valley_sec
+            )
+            right = SpeakerAssignment.extract_embedding(
+                decision_audio, valley_sec, min(end_sec, valley_sec + VALLEY_PROBE_SECONDS)
+            )
+            left_speaker, left_margin, _ = pool.vote(left)
+            right_speaker, right_margin, _ = pool.vote(right)
+            # 前後の片で話者が違い、片同士も似ておらず、両方の確信度が十分なときだけ交代とみなす
+            if (
+                left_speaker is not None
+                and right_speaker is not None
+                and left_speaker != right_speaker
+                and float(left @ right) < VALLEY_MAX_SAME_SPEAKER_COSINE
+                and left_margin >= VALLEY_MIN_PIECE_MARGIN
+                and right_margin >= VALLEY_MIN_PIECE_MARGIN
+            ):
+                cut_points.append(valley_sec)
+                last_cut_sec = valley_sec
+        if len(cut_points) == 0:
+            return []
+
+        # 分割後の各断片を改めて投票にかけ、断片ごとの話者と確信度を決める
+        fragments: list[tuple[float, float, str | None, float]] = []
+        bounds = [start_sec, *cut_points, end_sec]
+        for fragment_start_sec, fragment_end_sec in itertools.pairwise(bounds):
+            embedding = SpeakerAssignment.extract_embedding(decision_audio, fragment_start_sec, fragment_end_sec)
+            speaker_id, margin, _ = pool.vote(embedding)
+            fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin))
+        return fragments

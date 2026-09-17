@@ -1,42 +1,26 @@
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import Literal
 
 import numpy as np
 import torch
 from anime_speaker_embedding import AnimeSpeakerEmbedding
 from numpy.typing import NDArray
-from sklearn.cluster import AgglomerativeClustering
 
 from stenciler import logging
 from stenciler.schemas import AudioEventSegment, RegionPayload, RegionTrust
 
 
 # anime-speaker-embedding が前提とするサンプリングレート (Hz)
-# 呼び出し側は音声をこのレートへリサンプリングしてから `SpeakerClustering` へ渡す必要がある
+# 呼び出し側は音声をこのレートへリサンプリングしてから `SpeakerAssignment` へ渡す必要がある
 CLUSTERING_SAMPLE_RATE_HZ = 16000
 
 # anime-speaker-embedding の入力窓 (秒)
 # 4秒窓は事前のチューニングで確認された安定値 (短窓は埋め込み精度低下、長窓は窓内に複数話者を含むリスクが上がる)
+# 4秒に満たない区間はゼロ詰めして同じ経路に通す。可変長で通すより短い区間の識別が安定する
 CLUSTER_WINDOW_SECONDS = 4.0
-
-# AHC (Agglomerative Hierarchical Clustering) の距離閾値
-# average linkage・cosine 距離の組み合わせが、他方式 (complete linkage・KNN-Louvain・HDBSCAN・two_stage) より安定した結果を得やすいため採用する。
-# 特に HDBSCAN は短い窓のノイズで密度が崩れ、複数話者をまたいでクラスタが激減する問題があるため採用しない。
-# ただしクリーン音声での基準値 (0.70) に対し、音源分離後の音声では cosine スケールが 0.1〜0.5 に縮む傾向があるため、Stenciler ではやや小さめの 0.65 を採用する
-CLUSTER_AHC_DISTANCE_THRESHOLD = 0.65
-
-# 話者クラスタ → 話者の最終割当に使う最低 cosine 類似度
-# 以前は 0.52 という閾値を使っていたが、クリーン音声を前提にした値であり音源分離後の音声には厳しすぎた。
-# 実運用の音声では max-cos が 0.40 を下回るとほぼ別話者と判定できるため、そのすぐ手前を安全域として採用する。
-# アンカー誘導型の設計なので、「未確定の話者クラスタは割り当てしない」ほうが安全 (人間が後で手動で拾える)
-CLUSTER_ASSIGN_MIN_COSINE = 0.40
-
-# AHC をスキップするセグメント数の下限 (これ未満は AHC を回さず 1セグメント=1クラスタとして扱う)
-# sklearn の AgglomerativeClustering は n_samples<2 で例外を出すので退避経路として用意する
-CLUSTER_AHC_MIN_SEGMENTS = 2
 
 # 同一話者の隣接リージョンを1つへ結合する最大の休止 (秒)
 # ユーザーがアノテーションし、学習や参照用データとして書き出す単位は「ひとまとまりの発話」なので、
@@ -48,90 +32,165 @@ REGION_MERGE_MAX_GAP_SECONDS = 1.0
 # 断片を結合したリージョンの確信度は、含まれる断片のうち最も低いものへ合わせる
 REGION_TRUST_RANK: dict[RegionTrust, int] = {'low': 0, 'mid': 1, 'high': 2}
 
-# ***** 混合区間の分割照合 (無音を挟まず話者が切り替わる発話区間の検出・分割) *****
+# ***** 近傍投票による話者割当 *****
 
-# 分割候補判定より短いセグメントは、そもそも半マルコフ Viterbi による復号の対象にしない
-# 2秒を下回ると、短い窓を使っても状態変化を検出できるだけの窓数を確保できない
-# 短い音声をゼロ詰めして通しても埋め込みの信頼性が大きく落ちるだけで、「境界なし」の証拠にはならない。
-# 話者が直列に入れ替わる短い区間は 2〜3秒台になりやすく、下限が 3.0秒だと分割対象から外れやすい
-CLUSTER_SPLIT_MIN_DECODABLE_SEGMENT_SECONDS = 2.0
+# 各区間の話者を決めるときに参照する、アンカーとの cosine 類似度の上位件数
+# 話者ごとの平均ベクトル (単一の重心) では同じ話者の演技の振れ幅を潰してしまうため、アンカーを個別に保持し、
+# 上位 K 件の類似度を話者ごとに集計して票にする。K は 7 で、アンカーの多い話者が上位を独占しても他話者の票が残る大きさ
+ASSIGN_TOP_K = 7
 
-# 適応窓長の下限 (秒)。短いセグメントでは粗探索の窓長をセグメント長の半分まで縮め、最低でもこの窓長は確保する
-# 1.5秒窓は 3秒窓より照合ノイズが増えるが、Viterbi の遷移ペナルティと確信度の保守的な付与で誤提案を抑えられる
-CLUSTER_SPLIT_MIN_WINDOW_SECONDS = 1.5
+# 割当を採用する最小の margin (1位の票と2位の票の差を1位の票で割った値)
+# margin が小さい区間は、別話者の可能性が残る (同時発話・演技の振れ・短すぎる区間) ので提案せず、人の判断に残す
+ASSIGN_MARGIN_THRESHOLD = 0.30
 
-# セグメント長がこの秒数以上なら、左右窓の変化検知に関わらず分割候補にする
-# 初期値
-# 長尺セグメントほど中央付近で両端窓に映らない交代が紛れ込む余地が増えるため、変化の兆候が薄くても保険として復号にかける
-CLUSTER_SPLIT_LONG_SEGMENT_SECONDS = 4.0
+# 擬似アンカーの反復回数の上限と、1回の反復で話者ごとに追加する擬似アンカー数の規則
+# 手動アンカーが各話者数件しかない状態から、確信度の高い区間を擬似アンカーとして取り込み、演技の幅を段階的に広げる。
+# 追加数は現アンカー数の ASSIGN_GROWTH_FACTOR 倍 (最低 ASSIGN_MIN_GROWTH 件) までに抑え、誤った区間が一気に自己強化されないようにする
+ASSIGN_MAX_ROUNDS = 8
+ASSIGN_GROWTH_FACTOR = 2
+ASSIGN_MIN_GROWTH = 4
 
-# 分割候補の判定に使う、セグメント左端・右端窓の長さ (秒) と cosine 距離の閾値
-# 話者クラスタの平均ベクトルで判定すると、明瞭な話者のクラスタに混ざった短い混合区間の変化が平均に埋もれて見逃されるため、分割候補かどうかは区間自身の左右窓の比較で判定する。
-# 音源分離後の音声は cosine スケールが 0.1〜0.5 に縮む傾向 (CLUSTER_AHC_DISTANCE_THRESHOLD のコメント参照) を踏まえ、そのレンジの中央付近を採る
-CLUSTER_SPLIT_CHANGE_PROBE_WINDOW_SECONDS = 1.75
-CLUSTER_SPLIT_CHANGE_PROBE_COSINE_DISTANCE_THRESHOLD = 0.30
+# 割当先アンカーの上位 3 件との cosine の平均に課す絶対下限
+# 投票の margin は相対値なので、どの話者にも似ていない区間 (まだアンカーのない話者・モブ) でも既知の話者へ押し込まれる。
+# 下限を設けると未登場話者の区間を未割当に落とせる。Stenciler の既定は 0.0 (人が確認するので再現率を優先し、未登場話者は人がアンカーを足すことで解消する)。
+# 学習データの採掘のように純度を優先する用途では 0.4 程度を渡す
+ASSIGN_SIMILARITY_FLOOR = 0.0
 
-# 分割照合 (粗探索) のスライド窓長・ホップ長 (秒)
-# anime-speaker-embedding は 3秒程度の窓長で安定した埋め込みを得られる
-# ホップは窓の 1/6 で、境界の見落としを抑える
-CLUSTER_SPLIT_WINDOW_SECONDS = 3.0
-CLUSTER_SPLIT_HOP_SECONDS = 0.5
+# 割当の確信度 (trust) を margin から決める閾値
+# high は margin が十分大きく安心して採用できる区間、mid は採用したが要確認の区間
+ASSIGN_TRUST_HIGH_MARGIN = 0.50
 
-# 境界精密化 (細探索) のスライド窓長・ホップ長・探索範囲 (秒)
-# 粗探索で見つかった切り替わり候補の ±1秒だけを再照合し、境界を詰める。
-# 窓長は探索範囲 (2秒) より必ず短い 1.5秒とする
-# 探索範囲と同じ長さの窓では、スライドしても窓が1つしか作れず、精密化が一度も機能しない。
-# それでも境界精度は ±数百ms 程度なので、提案は下書きの位置づけとする
-CLUSTER_SPLIT_REFINE_WINDOW_SECONDS = 1.5
-CLUSTER_SPLIT_REFINE_HOP_SECONDS = 0.1
-CLUSTER_SPLIT_REFINE_RANGE_SECONDS = 1.0
+# ***** 競合種 (手動アンカーのない話者の代わりに置く自動の種) *****
 
-# 精密化した境界列の単調性を守るために強制する最小間隔 (秒)
-# 隣接する境界候補の細探索は独立に行うため、まれに順序が前後しうる。
-# 細探索の分解能 (0.1秒ホップ) と同じ粒度で直前の境界より確実に後ろになるよう強制し、断片の重複・逆転が生じない単調な境界列を保証する
-CLUSTER_SPLIT_MIN_FRAGMENT_SECONDS = 0.1
+# 手動アンカーから遠い (cosine がこの値未満) 区間だけを競合種の候補にする
+COMPETITOR_FAR_COSINE = 0.30
+# 密度 (半径内の近傍数) を数えるときの cosine の半径
+COMPETITOR_DENSITY_RADIUS = 0.50
+# 競合種同士は互いにこの cosine 未満まで離す (同じ話者の種を重複して選ばない)
+COMPETITOR_MIN_SEPARATION_COSINE = 0.30
 
-# Viterbi (半マルコフ動的計画法) の状態遷移ペナルティと最小継続窓数
-# ペナルティは窓ごとの発生コスト (1 - cosine) と同じスケールで、単発のノイズ的な逆転では乗り換えないだけの重みを持たせる。
-# 過分割を抑える安全側の重みとして 0.15 を採用する
-# 最小継続窓数はホップ 0.5秒基準で「最低でも1ホップ分は同じ状態が続く」ことを構造的に保証する下限
-CLUSTER_SPLIT_TRANSITION_PENALTY = 0.15
-CLUSTER_SPLIT_MIN_RUN_WINDOWS = 2
+# 競合種に付ける話者 ID の接頭辞。提案には出さず、投票の相手としてだけ使う
+COMPETITOR_SPEAKER_PREFIX = '__competitor__'
 
-# unknown 状態 (どの話者にも十分似ていない) の発生コスト
-# cosine 0.40 相当の窓から unknown を選ぶ水準を目安にした値
-# これより低くすると既知話者へ割り当てるべき窓まで unknown へ流れやすくなる
-CLUSTER_SPLIT_UNKNOWN_EMISSION_COST = 0.55
-
-# 話者クラスタの割当を Viterbi の事前重みとして使うときのコスト割引
-# 初期値
-# クラスタ単位の判断には一定の情報価値があるが、初期状態として固定すると真の優勢話者が別に居ても乗り換えられなくなるため、他候補が上回れる程度の小さな割引に絞る
-CLUSTER_SPLIT_CLUSTER_PRIOR_BONUS = 0.05
-
-# 確信度 3 段階 (trust tier) の margin 閾値
-# 初期値
-# margin は「採用した状態を禁止して再復号したコスト」と「最良系列のコスト」の差をラン長で正規化した値で、発生コストの定義 (1 - cosine) から cosine 差分と同じスケールになる。
-# high は margin が十分大きく安心して採用できる断片、mid は要確認、どちらにも届かない場合は low (拮抗のまま = 同時発話の可能性) として扱う
-CLUSTER_SPLIT_TRUST_HIGH_MARGIN = 0.15
-CLUSTER_SPLIT_TRUST_MID_MARGIN = 0.05
+AssignmentReason = Literal['assigned', 'low_margin', 'below_floor', 'no_anchor']
 
 
 @dataclass(frozen=True)
-class _SegmentFragment:
+class SegmentAssignment:
     """
-    分割照合で得た、1つの発話区間内の断片。
+    1つの発話区間に対する話者割当の結果。
     """
 
-    start_sec: float
-    end_sec: float
-    # None は unknown 状態 (どの話者にも十分似ていない = 話者を特定できなかった) を表す
+    segment_index: int
+    # None は未割当 (提案しない)
     speaker_id: str | None
-    trust: RegionTrust
+    # 1位の票と2位の票の差を1位の票で割った値。話者が1人しか登録されていないときは 1.0
+    margin: float
+    # 割当先話者のアンカー上位 3 件との cosine の平均。どの話者にも似ていない区間を見分ける絶対値
+    top_similarity: float
+    # 未割当の理由。UI やログで「なぜ提案されなかったか」を区別するために持つ
+    reason: AssignmentReason
 
 
-class SpeakerClustering:
+@dataclass(frozen=True)
+class AssignmentResult:
     """
-    話者クラスタリングと、無音を挟まない混合セグメントの分割照合を担う。
+    話者割当の結果一式。
+    """
+
+    assignments: list[SegmentAssignment]
+    # 擬似アンカーの反復を終えた後の、話者ごとの擬似アンカー (発話区間の index)
+    pseudo_anchor_indices: dict[str, list[int]] = field(default_factory=dict)
+    # 自動で置いた競合種の発話区間の index
+    competitor_seed_indices: list[int] = field(default_factory=list)
+
+
+class AnchorPool:
+    """
+    投票に使うアンカー集合 (手動アンカーの埋め込みと、発話区間の index で表す擬似アンカー) を保持し、1区間ぶんの投票を行う。
+    """
+
+    def __init__(
+        self,
+        segment_embeddings: NDArray[np.float32],
+        manual_anchors: dict[str, list[NDArray[np.float32]]],
+        pseudo_anchor_indices: dict[str, list[int]],
+    ) -> None:
+        # 発話区間ごとの L2 正規化済み埋め込み (区間数 × 次元)。擬似アンカーはこの行列の行を指す
+        self.segment_embeddings = segment_embeddings
+        # 話者 ID の並び。票の配列はこの順に対応する
+        self.speaker_ids = sorted(set(manual_anchors) | set(pseudo_anchor_indices))
+        rows: list[NDArray[np.float32]] = []
+        owners: list[int] = []
+        sources: list[int] = []
+        for speaker_index, speaker_id in enumerate(self.speaker_ids):
+            for vector in manual_anchors.get(speaker_id, []):
+                rows.append(vector)
+                owners.append(speaker_index)
+                # 手動アンカーは区間ではないので除外対象の index を持たない
+                sources.append(-1)
+            for segment_index in pseudo_anchor_indices.get(speaker_id, []):
+                rows.append(segment_embeddings[segment_index])
+                owners.append(speaker_index)
+                sources.append(segment_index)
+        # 全アンカーを1つの行列にまとめ、投票のたびに行列積1回で類似度を出す
+        self.matrix = np.stack(rows, axis=0).astype(np.float32) if len(rows) > 0 else np.zeros((0, 1), dtype=np.float32)
+        self.owners = np.asarray(owners, dtype=np.int64)
+        self.sources = np.asarray(sources, dtype=np.int64)
+        # 話者ごとのアンカー数。多い話者ほど上位を独占しやすいので、票は平方根で割って均す
+        self.counts = np.bincount(self.owners, minlength=len(self.speaker_ids)).astype(np.float64)
+
+    def vote(self, embedding: NDArray[np.float32], exclude_segment_index: int = -1) -> tuple[str | None, float, float]:
+        """
+        1つの埋め込みに対して話者の票を集計する。
+
+        Args:
+            embedding (NDArray[np.float32]): L2 正規化済みの埋め込み
+            exclude_segment_index (int): 自分自身が擬似アンカーになっている場合に除外する区間の index
+
+        Returns:
+            tuple[str | None, float, float]: 最多得票の話者 ID (アンカーが1件もなければ None)、margin、上位アンカーとの cosine の平均
+        """
+
+        if self.matrix.shape[0] == 0:
+            return None, 0.0, 0.0
+        similarities = self.matrix @ embedding
+        # 自分自身を擬似アンカーとして参照すると自己追認になるので、票から外す
+        if exclude_segment_index >= 0:
+            similarities = np.where(self.sources == exclude_segment_index, -np.inf, similarities)
+        order = np.argsort(similarities)[::-1][:ASSIGN_TOP_K]
+        order = order[np.isfinite(similarities[order])]
+        if len(order) == 0:
+            return None, 0.0, 0.0
+
+        votes = np.zeros(len(self.speaker_ids), dtype=np.float64)
+        for anchor_index in order:
+            owner = int(self.owners[anchor_index])
+            votes[owner] += max(0.0, float(similarities[anchor_index])) / np.sqrt(self.counts[owner])
+        ranked = np.argsort(votes)[::-1]
+        best = int(ranked[0])
+        if votes[best] <= 0.0:
+            # どのアンカーとも cosine が負 (誰にも似ていない) 区間は票が立たない。
+            # 生の類似度が最大の話者を返し、類似度の絶対下限で未割当に落とせるようにする
+            best = int(self.owners[int(np.argmax(similarities))])
+            own_similarities = np.sort(similarities[self.owners == best])[::-1]
+            own_similarities = own_similarities[np.isfinite(own_similarities)][:3]
+            return self.speaker_ids[best], 1.0, float(np.mean(own_similarities))
+        # 話者が1人だけなら競合がいないので margin は最大とし、絶対値の下限だけで判定する
+        margin = 1.0 if len(ranked) < 2 else float((votes[best] - votes[int(ranked[1])]) / votes[best])
+        own_similarities = np.sort(similarities[self.owners == best])[::-1]
+        own_similarities = own_similarities[np.isfinite(own_similarities)][:3]
+        top_similarity = float(np.mean(own_similarities)) if len(own_similarities) > 0 else 0.0
+        return self.speaker_ids[best], margin, top_similarity
+
+
+class SpeakerAssignment:
+    """
+    手動アンカーからの近傍投票と擬似アンカーの反復で、発話区間に話者を割り当てる。
+
+    話者ごとの平均ベクトルとの照合や、区間同士の凝集型クラスタリングは、演技の振れが大きい音源で機能しなかった。
+    アンカー個々との類似度の上位 K 件を話者ごとに集計する投票なら、同じ話者の異なる演技トーンをアンカーが個別に受け止められる。
+    確信度の高い区間を擬似アンカーとして段階的に取り込むことで、各話者数件の手動アンカーから同じ話者の広い演技幅を発見する。
     """
 
     @staticmethod
@@ -139,19 +198,22 @@ class SpeakerClustering:
         decision_audio: NDArray[np.float32],
         anchor_regions: list[RegionPayload],
         audio_event_segments: list[AudioEventSegment],
+        similarity_floor: float = ASSIGN_SIMILARITY_FLOOR,
+        competitor_seed_count: int = 0,
     ) -> dict[str, list[RegionPayload]]:
         """
         話者ごとの自動選択範囲を提案する。
 
-        anime-speaker-embedding の埋め込みと AHC で発話区間を話者クラスタにまとめたうえで、各クラスタの代表ベクトルと話者アンカーの最大 cosine 類似度から割当先候補を決める。
-        さらに、無音を挟まず話者が切り替わる混合区間を区間単独の特徴から検出し、半マルコフ Viterbi で分割・確信度付けまで行う。
-        同一話者の異なる演技トーンが分散して別話者に飛ぶことを防ぎつつ、少数のアンカーから同じ話者のより広い演技幅を発見できる。
+        発話区間ごとの埋め込みを手動アンカーとの近傍投票で話者に割り当て、確信度の高い区間を擬似アンカーとして反復で取り込む。
+        無音を挟まず話者が切り替わる区間は、音量の谷を候補にした分割で話者境界を入れる。
         最後に、同一話者の隣接リージョンをひとまとまりの発話へ結合する。
 
         Args:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             anchor_regions (list[RegionPayload]): 話者ごとの手動アンカー (既存の選択範囲)
             audio_event_segments (list[AudioEventSegment]): 音響イベント区間一覧 (発話・歌唱・音楽)
+            similarity_floor (float): 割当先アンカー上位 3 件との cosine の平均に課す絶対下限
+            competitor_seed_count (int): 手動アンカーのない話者の代わりに置く競合種の数 (0 なら置かない)
 
         Returns:
             dict[str, list[RegionPayload]]: 話者 ID ごとの提案区間
@@ -160,11 +222,14 @@ class SpeakerClustering:
             ValueError: 有効なアンカー (終了時刻が開始時刻より後の選択範囲) が1件もない場合
         """
 
-        anchors_by_speaker = SpeakerClustering._build_anchors_by_speaker(decision_audio, anchor_regions)
-        if len(anchors_by_speaker) == 0:
+        # 循環 import を避けるため、谷ベースの分割は関数内で読み込む (boundaries は本モジュールの投票を使う)
+        from stenciler.utils.boundaries import SpeechBoundaries
+
+        manual_anchors = SpeakerAssignment.build_manual_anchors(decision_audio, anchor_regions)
+        if len(manual_anchors) == 0:
             raise ValueError('自動検出に使える選択範囲がありません。')
 
-        regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in anchors_by_speaker}
+        regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in manual_anchors}
 
         # 話者を割り当てる対象は発話区間だけで、歌唱や音楽の区間は提案しない
         valid_segments = [
@@ -183,85 +248,226 @@ class SpeakerClustering:
             if segment.event != 'speech' and segment.end_sec > segment.start_sec
         ]
 
-        segment_embeddings = SpeakerClustering._extract_segment_embeddings(decision_audio, valid_segments)
-
-        # 同じ話者の演技トーンが少しずつ違う複数区間を、AHC でまとめて1つの話者クラスタとして扱う。
-        # こうすることで、後段の話者割当が「区間単独 vs アンカー」ではなく「クラスタ全体 vs アンカー」になり、演技の振れ幅による誤割当を大きく減らせる
-        cluster_labels = SpeakerClustering._run_ahc(segment_embeddings)
-        unique_clusters = np.unique(cluster_labels)
+        segment_embeddings = SpeakerAssignment.embed_segments(decision_audio, valid_segments)
+        result = SpeakerAssignment.assign(
+            segment_embeddings,
+            manual_anchors,
+            similarity_floor=similarity_floor,
+            competitor_seed_count=competitor_seed_count,
+        )
+        pool = AnchorPool(segment_embeddings, manual_anchors, result.pseudo_anchor_indices)
 
         assigned_count = 0
         rejected_count = 0
         split_segment_count = 0
-        for cluster_label in unique_clusters:
-            member_indices = np.where(cluster_labels == cluster_label)[0]
-
-            # クラスタ代表 = クラスタ内 embeddings の平均 → L2 normalize
-            # 平均にすると外れ値の影響が薄まり、アンカーとの cosine 比較が安定する
-            cluster_centroid = SpeakerClustering._l2_normalize(np.mean(segment_embeddings[member_indices], axis=0))
-
-            # anchors_by_speaker は上で空でないことを確認済みなので、speaker_scores も必ず1件以上持つ。
-            # このクラスタ代表は、Viterbi 復号の事前重みと分割対象外区間の足切り判定にだけ使い、分割候補区間の初期状態としては固定しない (固定すると、より強い競合話者が現れても乗り換えられなくなるため)
-            speaker_scores = SpeakerClustering._compute_speaker_scores(cluster_centroid, anchors_by_speaker)
-            best_speaker_id = max(speaker_scores, key=lambda speaker_id: speaker_scores[speaker_id])
-            best_cosine = speaker_scores[best_speaker_id]
-
-            for member_index in member_indices:
-                segment = valid_segments[int(member_index)]
-
-                is_split_candidate = SpeakerClustering._is_segment_split_candidate(
-                    decision_audio, segment, anchors_by_speaker
-                )
-                if is_split_candidate is False:
-                    # 分割候補でない区間だけ、クラスタの cosine 閾値で足切りする。
-                    # 分割候補は Viterbi の unknown 状態が同じ役割を果たすため、ここで足切りすると「クラスタ全体の代表が閾値未満だと分割照合へ一切進めない」問題が生じる
-                    if best_cosine < CLUSTER_ASSIGN_MIN_COSINE:
-                        # 話者を特定できなかった範囲も、結合で暗黙に隣の話者へ吸収させないため結合の打ち切り対象にする
-                        blocking_ranges.append((segment.start_sec, segment.end_sec))
-                        rejected_count += 1
-                        continue
-                    regions_by_speaker[best_speaker_id].append(
-                        RegionPayload(speaker_id=best_speaker_id, start_sec=segment.start_sec, end_sec=segment.end_sec)
-                    )
-                    assigned_count += 1
-                    continue
-
+        for assignment, segment in zip(result.assignments, valid_segments, strict=True):
+            # 無音を挟まない話者交代は、区間単位の投票では見えないので谷ベースの分割で先に確かめる
+            fragments = SpeechBoundaries.split_at_valleys(decision_audio, segment.start_sec, segment.end_sec, pool)
+            if len(fragments) > 1:
                 split_segment_count += 1
-                fragments = SpeakerClustering._decode_segment_speaker_sequence(
-                    decision_audio, segment, anchors_by_speaker, best_speaker_id
-                )
-                for fragment in fragments:
-                    if fragment.speaker_id is None:
-                        # unknown 状態 (どの話者にも十分似ていない) の断片は提案しない。
-                        # 「その他 (ガヤ)」トラックは人間が聞いて判別不能と判断した音声の置き場であり、
-                        # 照合ノイズやアンカー不足という機械側の都合で判定できなかっただけの断片を
-                        # 流し込むと、トラックの意味とオーバーラップ判定の正しさを汚染してしまう
-                        blocking_ranges.append((fragment.start_sec, fragment.end_sec))
+                for fragment_start_sec, fragment_end_sec, fragment_speaker_id, fragment_margin in fragments:
+                    if fragment_speaker_id is None or fragment_speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX):
+                        # 話者を特定できなかった断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
+                        blocking_ranges.append((fragment_start_sec, fragment_end_sec))
                         rejected_count += 1
                         continue
-                    regions_by_speaker[fragment.speaker_id].append(
+                    regions_by_speaker[fragment_speaker_id].append(
                         RegionPayload(
-                            speaker_id=fragment.speaker_id,
-                            start_sec=fragment.start_sec,
-                            end_sec=fragment.end_sec,
-                            trust=fragment.trust,
+                            speaker_id=fragment_speaker_id,
+                            start_sec=fragment_start_sec,
+                            end_sec=fragment_end_sec,
+                            trust=SpeakerAssignment.trust_from_margin(fragment_margin),
                         )
                     )
                     assigned_count += 1
+                continue
 
-        merged_regions_by_speaker = SpeakerClustering._merge_adjacent_regions(regions_by_speaker, blocking_ranges)
+            if assignment.speaker_id is None or assignment.speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX):
+                # 未割当 (margin 不足・類似度下限・競合種への割当) は提案しない。
+                # 「その他 (ガヤ)」トラックは人間が聞いて判別不能と判断した音声の置き場であり、
+                # 照合ノイズやアンカー不足という機械側の都合で判定できなかった区間を流し込むと、トラックの意味を汚染する
+                blocking_ranges.append((segment.start_sec, segment.end_sec))
+                rejected_count += 1
+                continue
+            regions_by_speaker[assignment.speaker_id].append(
+                RegionPayload(
+                    speaker_id=assignment.speaker_id,
+                    start_sec=segment.start_sec,
+                    end_sec=segment.end_sec,
+                    trust=SpeakerAssignment.trust_from_margin(assignment.margin),
+                )
+            )
+            assigned_count += 1
+
+        merged_regions_by_speaker = SpeakerAssignment.merge_adjacent_regions(regions_by_speaker, blocking_ranges)
         merged_count = sum(len(speaker_regions) for speaker_regions in merged_regions_by_speaker.values())
-
         logging.info(
             f'Cluster completed. speakers: {len(merged_regions_by_speaker)}, '
-            f'speaker_clusters: {len(unique_clusters)}, '
+            f'pseudo_anchors: {sum(len(v) for v in result.pseudo_anchor_indices.values())}, '
+            f'competitor_seeds: {len(result.competitor_seed_indices)}, '
             f'assigned_segments: {assigned_count}, rejected_segments: {rejected_count}, '
-            f'split_candidate_segments: {split_segment_count}, merged_regions: {merged_count}'
+            f'split_segments: {split_segment_count}, merged_regions: {merged_count}'
         )
         return merged_regions_by_speaker
 
     @staticmethod
-    def _merge_adjacent_regions(
+    def assign(
+        segment_embeddings: NDArray[np.float32],
+        manual_anchors: dict[str, list[NDArray[np.float32]]],
+        similarity_floor: float = ASSIGN_SIMILARITY_FLOOR,
+        competitor_seed_count: int = 0,
+        margin_threshold: float = ASSIGN_MARGIN_THRESHOLD,
+        max_rounds: int = ASSIGN_MAX_ROUNDS,
+    ) -> AssignmentResult:
+        """
+        発話区間の埋め込みを、手動アンカーからの近傍投票と擬似アンカーの反復で話者に割り当てる。
+
+        Args:
+            segment_embeddings (NDArray[np.float32]): 発話区間ごとの L2 正規化済み埋め込み (区間数 × 次元)
+            manual_anchors (dict[str, list[NDArray[np.float32]]]): 話者 ID ごとの手動アンカー埋め込み
+            similarity_floor (float): 割当先アンカー上位 3 件との cosine の平均に課す絶対下限
+            competitor_seed_count (int): 競合種の数 (0 なら置かない)
+            margin_threshold (float): 割当を採用する最小の margin
+            max_rounds (int): 擬似アンカーの反復回数の上限
+
+        Returns:
+            AssignmentResult: 区間ごとの割当と、反復後の擬似アンカー、競合種
+        """
+
+        if segment_embeddings.ndim != 2 or segment_embeddings.shape[0] == 0:
+            return AssignmentResult(assignments=[])
+
+        # 手動アンカーのない話者の代わりに競合種を置く。種は自分自身だけをアンカーに持つ擬似的な話者として投票に参加する
+        competitor_seeds = (
+            SpeakerAssignment.seed_competitors(segment_embeddings, manual_anchors, competitor_seed_count)
+            if competitor_seed_count > 0
+            else []
+        )
+        seed_pseudo: dict[str, list[int]] = {
+            f'{COMPETITOR_SPEAKER_PREFIX}{order}': [segment_index]
+            for order, segment_index in enumerate(competitor_seeds)
+        }
+
+        def evaluate(pool: AnchorPool) -> list[SegmentAssignment]:
+            assignments: list[SegmentAssignment] = []
+            for segment_index in range(segment_embeddings.shape[0]):
+                speaker_id, margin, top_similarity = pool.vote(segment_embeddings[segment_index], segment_index)
+                if speaker_id is None:
+                    reason: AssignmentReason = 'no_anchor'
+                elif margin < margin_threshold:
+                    reason = 'low_margin'
+                elif top_similarity < similarity_floor:
+                    reason = 'below_floor'
+                else:
+                    reason = 'assigned'
+                assignments.append(
+                    SegmentAssignment(
+                        segment_index=segment_index,
+                        speaker_id=speaker_id if reason == 'assigned' else None,
+                        margin=margin,
+                        top_similarity=top_similarity,
+                        reason=reason,
+                    )
+                )
+            return assignments
+
+        # 反復: 採用できた区間のうち票の高い順に、話者ごとに現アンカー数の 2 倍 (最低 4 件) まで擬似アンカーへ加える。
+        # 追加数の上限は誤った区間が一気に自己強化されないための歯止めで、アンカー数が変わらなくなったら打ち切る
+        pseudo: dict[str, list[int]] = {speaker_id: list(indices) for speaker_id, indices in seed_pseudo.items()}
+        for _ in range(max_rounds):
+            pool = AnchorPool(segment_embeddings, manual_anchors, pseudo)
+            assignments = evaluate(pool)
+            candidates: dict[str, list[tuple[float, int]]] = {}
+            for assignment in assignments:
+                if assignment.reason != 'assigned' or assignment.speaker_id is None:
+                    continue
+                candidates.setdefault(assignment.speaker_id, []).append(
+                    (assignment.top_similarity, assignment.segment_index)
+                )
+            next_pseudo: dict[str, list[int]] = {
+                speaker_id: list(indices) for speaker_id, indices in seed_pseudo.items()
+            }
+            for speaker_id, items in candidates.items():
+                current_count = len(manual_anchors.get(speaker_id, [])) + len(pseudo.get(speaker_id, []))
+                limit = max(current_count * ASSIGN_GROWTH_FACTOR, ASSIGN_MIN_GROWTH)
+                items.sort(reverse=True)
+                next_pseudo.setdefault(speaker_id, []).extend(index for _, index in items[:limit])
+            if {k: len(v) for k, v in next_pseudo.items()} == {k: len(v) for k, v in pseudo.items()}:
+                break
+            pseudo = next_pseudo
+
+        pool = AnchorPool(segment_embeddings, manual_anchors, pseudo)
+        return AssignmentResult(
+            assignments=evaluate(pool),
+            pseudo_anchor_indices=pseudo,
+            competitor_seed_indices=competitor_seeds,
+        )
+
+    @staticmethod
+    def seed_competitors(
+        segment_embeddings: NDArray[np.float32],
+        manual_anchors: dict[str, list[NDArray[np.float32]]],
+        count: int,
+    ) -> list[int]:
+        """
+        手動アンカーのない話者の代わりに投票の相手として置く競合種を、密度ピークから選ぶ。
+
+        目的の話者だけにアンカーがある状態で投票すると相手がいないので全区間がその話者になる。
+        手動アンカーから遠い区間の中で近傍の多い区間を、互いに離して選ぶことで、まだ登録されていない話者の代表を自動で立てる。
+
+        Args:
+            segment_embeddings (NDArray[np.float32]): 発話区間ごとの L2 正規化済み埋め込み
+            manual_anchors (dict[str, list[NDArray[np.float32]]]): 話者 ID ごとの手動アンカー埋め込み
+            count (int): 選ぶ競合種の数
+
+        Returns:
+            list[int]: 競合種にする発話区間の index (密度の高い順)
+        """
+
+        if count <= 0 or segment_embeddings.shape[0] == 0:
+            return []
+        anchor_rows = [vector for vectors in manual_anchors.values() for vector in vectors]
+        if len(anchor_rows) > 0:
+            anchor_similarity = segment_embeddings @ np.stack(anchor_rows, axis=0).T
+            far_indices = np.where(anchor_similarity.max(axis=1) < COMPETITOR_FAR_COSINE)[0]
+        else:
+            far_indices = np.arange(segment_embeddings.shape[0])
+        if len(far_indices) == 0:
+            return []
+
+        # 手動アンカーから遠い区間の中で、半径内の近傍数が多い順に候補を並べる
+        far_embeddings = segment_embeddings[far_indices]
+        similarity = far_embeddings @ far_embeddings.T
+        density = (similarity >= COMPETITOR_DENSITY_RADIUS).sum(axis=1)
+        peaks: list[int] = []
+        for local_index in np.argsort(density)[::-1]:
+            candidate = int(far_indices[local_index])
+            # 既に選んだ種と近い区間は同じ話者の可能性が高いので飛ばす
+            if all(
+                float(segment_embeddings[candidate] @ segment_embeddings[peak]) < COMPETITOR_MIN_SEPARATION_COSINE
+                for peak in peaks
+            ):
+                peaks.append(candidate)
+            if len(peaks) >= count:
+                break
+        return peaks
+
+    @staticmethod
+    def trust_from_margin(margin: float) -> RegionTrust:
+        """
+        投票の margin から提案リージョンの確信度を決める。
+
+        Args:
+            margin (float): 1位の票と2位の票の差を1位の票で割った値
+
+        Returns:
+            RegionTrust: high (安心して採用できる) か mid (採用したが要確認)
+        """
+
+        return 'high' if margin >= ASSIGN_TRUST_HIGH_MARGIN else 'mid'
+
+    @staticmethod
+    def merge_adjacent_regions(
         regions_by_speaker: dict[str, list[RegionPayload]],
         blocking_ranges: list[tuple[float, float]],
     ) -> dict[str, list[RegionPayload]]:
@@ -316,34 +522,34 @@ class SpeakerClustering:
         return merged_regions_by_speaker
 
     @staticmethod
-    def _build_anchors_by_speaker(
+    def build_manual_anchors(
         decision_audio: NDArray[np.float32],
         anchor_regions: list[RegionPayload],
     ) -> dict[str, list[NDArray[np.float32]]]:
         """
         話者ごとの手動アンカーから、L2 正規化済みの埋め込みベクトル群を作る。
 
-        各アンカーは平均せず、個別の代表ベクトルとしてそのまま保持する。
-        後段で「話者クラスタの代表 vs 各アンカーの最大 cosine」を取ることで (multi-centroid max-cos)、同一話者でも演技によって埋め込みが変動する幅を1本の平均ベクトルに潰さずに残せる。
+        各アンカーは平均せず個別に保持する。投票がアンカー個々との類似度を集計するので、同一話者でも演技によって埋め込みが変動する幅を1本の平均ベクトルに潰さずに残せる。
 
         Args:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             anchor_regions (list[RegionPayload]): 話者ごとの手動アンカー
 
         Returns:
-            dict[str, list[NDArray[np.float32]]]: 話者 ID ごとのアンカー embedding 群
+            dict[str, list[NDArray[np.float32]]]: 話者 ID ごとのアンカー埋め込み群
         """
 
         anchors_by_speaker: dict[str, list[NDArray[np.float32]]] = {}
         for region in anchor_regions:
             if region.end_sec <= region.start_sec:
                 continue
-            raw_anchor = SpeakerClustering._extract_embedding(decision_audio, region.start_sec, region.end_sec)
-            anchors_by_speaker.setdefault(region.speaker_id, []).append(SpeakerClustering._l2_normalize(raw_anchor))
+            anchors_by_speaker.setdefault(region.speaker_id, []).append(
+                SpeakerAssignment.extract_embedding(decision_audio, region.start_sec, region.end_sec)
+            )
         return anchors_by_speaker
 
     @staticmethod
-    def _extract_segment_embeddings(
+    def embed_segments(
         decision_audio: NDArray[np.float32],
         segments: list[AudioEventSegment],
     ) -> NDArray[np.float32]:
@@ -358,486 +564,35 @@ class SpeakerClustering:
             NDArray[np.float32]: セグメント数 × 埋め込み次元の行列
         """
 
+        return SpeakerAssignment.embed_ranges(
+            decision_audio, [(segment.start_sec, segment.end_sec) for segment in segments]
+        )
+
+    @staticmethod
+    def embed_ranges(
+        decision_audio: NDArray[np.float32],
+        ranges: list[tuple[float, float]],
+    ) -> NDArray[np.float32]:
+        """
+        時刻範囲ごとの埋め込みを一括抽出し、1つの行列にまとめる。
+
+        Args:
+            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            ranges (list[tuple[float, float]]): 開始秒・終了秒の一覧
+
+        Returns:
+            NDArray[np.float32]: 範囲数 × 埋め込み次元の行列 (範囲が空なら 0 × 1)
+        """
+
+        if len(ranges) == 0:
+            return np.zeros((0, 1), dtype=np.float32)
         return np.stack(
-            [
-                SpeakerClustering._extract_embedding(decision_audio, segment.start_sec, segment.end_sec)
-                for segment in segments
-            ],
+            [SpeakerAssignment.extract_embedding(decision_audio, start_sec, end_sec) for start_sec, end_sec in ranges],
             axis=0,
         ).astype(np.float32)
 
     @staticmethod
-    def _run_ahc(embeddings: NDArray[np.float32]) -> NDArray[np.int64]:
-        """
-        cosine 距離の Agglomerative Hierarchical Clustering (average linkage) でラベル付けする。
-
-        average linkage・cosine 距離の組み合わせが、他方式 (complete linkage・KNN-Louvain・HDBSCAN・two_stage) より安定した結果を得やすいため採用する。
-        特に HDBSCAN は短い窓のノイズで密度が崩れ、複数話者をまたいでクラスタが激減する問題があるため採用しない。
-
-        Args:
-            embeddings (NDArray[np.float32]): セグメント別の埋め込み (N×D)
-
-        Returns:
-            NDArray[np.int64]: 各区間の話者クラスタラベル
-        """
-
-        # AgglomerativeClustering は n_samples<2 で例外を投げるため、退避経路を用意する
-        if embeddings.shape[0] < CLUSTER_AHC_MIN_SEGMENTS:
-            return np.arange(embeddings.shape[0], dtype=np.int64)
-
-        # sklearn の AgglomerativeClustering は n_clusters=None と distance_threshold を同時に渡す API だが、型スタブが Optional を欠いているので type: ignore で型エラーを避ける
-        model = AgglomerativeClustering(
-            n_clusters=None,  # type: ignore[arg-type]
-            metric='cosine',
-            linkage='average',
-            distance_threshold=CLUSTER_AHC_DISTANCE_THRESHOLD,
-        )
-        return np.asarray(model.fit_predict(embeddings), dtype=np.int64)
-
-    @staticmethod
-    def _compute_speaker_scores(
-        embedding: NDArray[np.float32],
-        anchors_by_speaker: dict[str, list[NDArray[np.float32]]],
-    ) -> dict[str, float]:
-        """
-        embedding と各話者のアンカー群との類似度 (multi-centroid max-cos) を計算する。
-
-        Args:
-            embedding (NDArray[np.float32]): L2 正規化済み embedding
-            anchors_by_speaker (dict[str, list[NDArray[np.float32]]]): 話者ごとのアンカー embedding 群
-
-        Returns:
-            dict[str, float]: 話者 ID ごとの最大 cosine 類似度
-        """
-
-        return {
-            speaker_id: max(float(np.dot(embedding, anchor)) for anchor in anchors)
-            for speaker_id, anchors in anchors_by_speaker.items()
-        }
-
-    @staticmethod
-    def _is_segment_split_candidate(
-        decision_audio: NDArray[np.float32],
-        segment: AudioEventSegment,
-        anchors_by_speaker: dict[str, list[NDArray[np.float32]]],
-    ) -> bool:
-        """
-        セグメントを半マルコフ Viterbi による全系列復号の対象にするかを、セグメント単独の特徴で判定する。
-
-        話者クラスタの平均ベクトルで判定すると、明瞭な話者のクラスタに混ざった短い混合区間の変化が平均に埋もれて見逃されてしまう。
-        そのため、クラスタの代表値には頼らず、区間自身の左右の窓を比較して「この区間自身に変化の兆候があるか」を判定する。
-
-        Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
-            segment (AudioEventSegment): 判定対象の発話区間
-            anchors_by_speaker (dict[str, list[NDArray[np.float32]]]): 話者ごとのアンカー embedding 群
-
-        Returns:
-            bool: Viterbi 復号の対象にするなら True
-        """
-
-        segment_duration_sec = segment.end_sec - segment.start_sec
-        # 適応窓 (最短 1.5秒) を使っても状態変化を検出できるだけの窓数を確保できない短さなら、復号の対象にしない。
-        # 短い音声をゼロ詰めして通しても埋め込みの信頼性が大きく落ちるだけで、「境界なし」の証拠にはならない
-        if segment_duration_sec < CLUSTER_SPLIT_MIN_DECODABLE_SEGMENT_SECONDS:
-            return False
-
-        # 長尺セグメントは、左右窓の比較で変化が見えなくても分割候補にする
-        # (中央付近での交代など、両端窓だけでは捉えきれない変化を取りこぼさないための保険)
-        if segment_duration_sec >= CLUSTER_SPLIT_LONG_SEGMENT_SECONDS:
-            return True
-
-        # セグメント自身の左端・右端窓を比較し、話者が入れ替わっていそうかを判定する
-        probe_window_sec = min(CLUSTER_SPLIT_CHANGE_PROBE_WINDOW_SECONDS, segment_duration_sec)
-        left_embedding = SpeakerClustering._extract_embedding(
-            decision_audio, segment.start_sec, segment.start_sec + probe_window_sec, probe_window_sec
-        )
-        right_embedding = SpeakerClustering._extract_embedding(
-            decision_audio, segment.end_sec - probe_window_sec, segment.end_sec, probe_window_sec
-        )
-        cosine_distance = 1.0 - float(np.dot(left_embedding, right_embedding))
-        return cosine_distance >= CLUSTER_SPLIT_CHANGE_PROBE_COSINE_DISTANCE_THRESHOLD
-
-    @staticmethod
-    def _decode_segment_speaker_sequence(
-        decision_audio: NDArray[np.float32],
-        segment: AudioEventSegment,
-        anchors_by_speaker: dict[str, list[NDArray[np.float32]]],
-        cluster_prior_speaker_id: str,
-    ) -> list[_SegmentFragment]:
-        """
-        無音を挟まない話者交代を含む可能性がある発話区間を、半マルコフ Viterbi で分割する。
-
-        1. 3秒窓・0.5秒ホップ (短いセグメントではセグメント長に応じて窓長を 1.5秒まで縮める) で話者スコア列を作り、`_decode_speaker_sequence_viterbi` で状態列 (話者 ID または unknown) を一括復号する。話者クラスタの割当は初期値に固定せず、対象話者のコストをわずかに割り引く事前重みとしてのみ使う
-        2. 状態が変わった隣接ランの境界 (窓中心間の中点) を `_refine_boundary_sec` で精密化する。精密化は境界ごとに独立して行うため、直前の境界より必ず後ろになるよう単調性を強制する
-        3. 断片ごとに「最良系列」と「その断片の状態を禁止して再復号した系列」のコスト差をラン長で正規化し、確信度 3 段階 (trust tier) を付ける。unknown 状態の断片は話者を特定できていないので一律 low 扱いにする
-
-        Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
-            segment (AudioEventSegment): 分割対象の発話区間
-            anchors_by_speaker (dict[str, list[NDArray[np.float32]]]): 話者ごとのアンカー embedding 群
-            cluster_prior_speaker_id (str): 話者クラスタ単位の割当で得られた話者 (Viterbi の事前重みにのみ使う)
-
-        Returns:
-            list[_SegmentFragment]: 分割後の断片一覧 (時系列順、隙間なく元セグメントを覆う)
-        """
-
-        # セグメントが標準窓の2倍に満たない場合は、窓長をセグメント長の半分まで縮めて最低3窓を確保する。
-        # 3秒固定のままだと 2〜3秒の短い切り替わりセグメントで窓が1つしか作れず、復号が成立しない
-        segment_duration_sec = segment.end_sec - segment.start_sec
-        if segment_duration_sec < CLUSTER_SPLIT_WINDOW_SECONDS * 2:
-            window_seconds = max(CLUSTER_SPLIT_MIN_WINDOW_SECONDS, segment_duration_sec / 2)
-        else:
-            window_seconds = CLUSTER_SPLIT_WINDOW_SECONDS
-        # ホップは窓長の 1/6 に保ち、窓を縮めたときも境界の見落としにくさを揃える
-        hop_seconds = window_seconds / 6
-
-        profiles = SpeakerClustering._slide_speaker_scores(
-            decision_audio,
-            segment.start_sec,
-            segment.end_sec,
-            anchors_by_speaker,
-            window_seconds,
-            hop_seconds,
-        )
-        candidate_states: list[str | None] = [*anchors_by_speaker.keys(), None]
-        # 話者クラスタの割当は「候補話者の事前重み」としてのみ使い、初期状態には固定しない
-        # (初期話者を固定すると、より強い競合話者が現れても乗り換えられなくなるため)
-        prior_bonus_by_state = {cluster_prior_speaker_id: CLUSTER_SPLIT_CLUSTER_PRIOR_BONUS}
-
-        best_total_cost, runs = SpeakerClustering._decode_speaker_sequence_viterbi(
-            profiles, candidate_states, prior_bonus_by_state
-        )
-
-        # ラン境界 (窓中心間の中点) を求め、内部境界だけ ±1秒の細探索で精密化する
-        window_centers_sec = [
-            (window_start_sec + window_end_sec) / 2.0 for window_start_sec, window_end_sec, _ in profiles
-        ]
-        fragment_bounds_sec: list[float] = [segment.start_sec]
-        for run_index in range(1, len(runs)):
-            prev_run_end_index = runs[run_index - 1][1]
-            coarse_boundary_sec = (
-                window_centers_sec[prev_run_end_index - 1] + window_centers_sec[prev_run_end_index]
-            ) / 2.0
-            refined_boundary_sec = SpeakerClustering._refine_boundary_sec(
-                decision_audio,
-                segment,
-                anchors_by_speaker,
-                prior_bonus_by_state,
-                coarse_boundary_sec,
-                runs[run_index - 1][2],
-                runs[run_index][2],
-            )
-            # 隣接する境界探索は独立に行うため、まれに順序が前後しうる。
-            # 直前の境界より確実に後ろになるよう強制し、断片が重ならないようにする
-            monotonic_boundary_sec = max(
-                refined_boundary_sec, fragment_bounds_sec[-1] + CLUSTER_SPLIT_MIN_FRAGMENT_SECONDS
-            )
-            fragment_bounds_sec.append(monotonic_boundary_sec)
-        fragment_bounds_sec.append(segment.end_sec)
-
-        # ラン単位で断片を確定し、margin (採用した状態を禁止して再復号したコストと最良系列との差をラン長で正規化した値) から確信度を付ける
-        fragments: list[_SegmentFragment] = []
-        for run_index, (start_window_index, end_window_index, state) in enumerate(runs):
-            fragment_start_sec = fragment_bounds_sec[run_index]
-            fragment_end_sec = fragment_bounds_sec[run_index + 1]
-            # 単調性を強制しているため理論上は発生しないが、念のため消滅した断片は提案対象から外す
-            if fragment_end_sec <= fragment_start_sec:
-                continue
-
-            if state is None:
-                # unknown 状態は「どの話者にも十分似ていない」= 話者を特定できていないので一律 low
-                fragments.append(_SegmentFragment(fragment_start_sec, fragment_end_sec, None, 'low'))
-                continue
-
-            # 発生コストが (1 - cosine) 由来なので、unknown が常に選べる限り既知話者側の再復号は必ず解ける
-            alt_total_cost, _alt_runs = SpeakerClustering._decode_speaker_sequence_viterbi(
-                profiles,
-                candidate_states,
-                prior_bonus_by_state,
-                forbidden_state=state,
-                forbidden_window_range=(start_window_index, end_window_index),
-            )
-            run_window_count = end_window_index - start_window_index
-            normalized_margin = (alt_total_cost - best_total_cost) / run_window_count if run_window_count > 0 else 0.0
-
-            if normalized_margin >= CLUSTER_SPLIT_TRUST_HIGH_MARGIN:
-                trust: RegionTrust = 'high'
-            elif normalized_margin >= CLUSTER_SPLIT_TRUST_MID_MARGIN:
-                trust = 'mid'
-            else:
-                trust = 'low'
-
-            fragments.append(_SegmentFragment(fragment_start_sec, fragment_end_sec, state, trust))
-
-        return fragments
-
-    @staticmethod
-    def _slide_speaker_scores(
-        decision_audio: NDArray[np.float32],
-        range_start_sec: float,
-        range_end_sec: float,
-        anchors_by_speaker: dict[str, list[NDArray[np.float32]]],
-        window_seconds: float,
-        hop_seconds: float,
-    ) -> list[tuple[float, float, dict[str, float]]]:
-        """
-        指定範囲をスライド窓で走査し、窓ごとの話者スコア (multi-centroid max-cos) を並べる。
-
-        Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
-            range_start_sec (float): 走査開始秒
-            range_end_sec (float): 走査終了秒
-            anchors_by_speaker (dict[str, list[NDArray[np.float32]]]): 話者ごとのアンカー embedding 群
-            window_seconds (float): 窓長 (秒)
-            hop_seconds (float): ホップ長 (秒)
-
-        Returns:
-            list[tuple[float, float, dict[str, float]]]: (窓開始秒, 窓終了秒, 話者スコア) を時系列で並べたもの
-        """
-
-        profiles: list[tuple[float, float, dict[str, float]]] = []
-        window_start_sec = range_start_sec
-        # 走査範囲が窓長より短い場合でも、範囲全体を1窓として最低1回は評価する
-        while window_start_sec < range_end_sec:
-            window_end_sec = min(window_start_sec + window_seconds, range_end_sec)
-            embedding = SpeakerClustering._extract_embedding(
-                decision_audio, window_start_sec, window_end_sec, window_seconds
-            )
-            profiles.append(
-                (
-                    window_start_sec,
-                    window_end_sec,
-                    SpeakerClustering._compute_speaker_scores(embedding, anchors_by_speaker),
-                )
-            )
-            if window_end_sec >= range_end_sec:
-                break
-            window_start_sec += hop_seconds
-        return profiles
-
-    @staticmethod
-    def _emission_cost(
-        state: str | None,
-        scores: dict[str, float],
-        prior_bonus_by_state: dict[str, float],
-    ) -> float:
-        """
-        ある窓において、指定した状態 (話者 ID または unknown) を選ぶ発生コストを計算する。
-
-        Args:
-            state (str | None): 対象の状態。None は unknown (どの話者にも十分似ていない状態) を表す
-            scores (dict[str, float]): その窓での話者ごとの multi-centroid max-cos スコア
-            prior_bonus_by_state (dict[str, float]): 話者クラスタの割当を事前重みとして使う話者へのコスト割引
-
-        Returns:
-            float: 発生コスト (小さいほどその窓にふさわしい状態)
-        """
-
-        if state is None:
-            return CLUSTER_SPLIT_UNKNOWN_EMISSION_COST
-        # cosine 類似度が高いほどコストが下がるように反転し、AHC 由来の事前重みがあれば差し引く
-        return (1.0 - scores.get(state, -1.0)) - prior_bonus_by_state.get(state, 0.0)
-
-    @staticmethod
-    def _decode_speaker_sequence_viterbi(
-        profiles: list[tuple[float, float, dict[str, float]]],
-        candidate_states: list[str | None],
-        prior_bonus_by_state: dict[str, float],
-        forbidden_state: str | None = None,
-        forbidden_window_range: tuple[int, int] | None = None,
-    ) -> tuple[float, list[tuple[int, int, str | None]]]:
-        """
-        窓ごとの話者スコア列を、半マルコフ型 Viterbi で状態列 (話者 ID または unknown) へ一括復号する。
-
-        初期話者を1つ選び、そこから局所的な判定だけで覆せるかを見るアプローチでは、初期話者のスコアが一定以上残る限り真の優勢話者に乗り換えられず、確信度も採用した状態と無関係な単純比較になりやすい。
-        ここでは初期状態を固定せず、全窓を一度に見て「発生コスト (話者との不一致度) + 遷移コスト (話者交代ペナルティ) + 最小継続窓数」を最小化する状態列を動的計画法で求める。
-        境界列は単調増加のランとして構築されるため、個々の境界を独立に精密化する方式で起きがちな順序逆転も構造的に発生しない。
-
-        半マルコフ (explicit-duration) DP: `best_cost_by_position[t][s]` は窓 [0, t) を尽くし、状態 s のランがちょうど t で終わる最小コスト。
-        ラン長 (>= 最小継続窓数) を総当たりし、直前ランの状態は s と異なるものの中から最小コストを選ぶ (同一状態への「遷移」は許さず、1つの長いランとして扱われるようにする)。
-        遷移元探索は、各位置の上位2状態を先にキャッシュしておくことで O(状態数) から O(1) に落としている。
-
-        Args:
-            profiles (list[tuple[float, float, dict[str, float]]]): `_slide_speaker_scores` の戻り値
-            candidate_states (list[str | None]): 候補となる状態一覧 (話者 ID 群 + unknown の None)
-            prior_bonus_by_state (dict[str, float]): 話者クラスタの割当を事前重みとして使う話者へのコスト割引
-            forbidden_state (str | None): 指定した場合、forbidden_window_range 内でこの状態を禁止する (確信度計算で「次善に差し替えた系列」を求めるために使う)
-            forbidden_window_range (tuple[int, int] | None): forbidden_state を禁止する窓区間 [開始, 終了)
-
-        Returns:
-            tuple[float, list[tuple[int, int, str | None]]]: (最小総コスト, 状態ラン一覧 (開始窓インデックス, 終了窓インデックス, 状態) を時系列順に並べたもの)
-        """
-
-        window_count = len(profiles)
-        if window_count == 0:
-            return 0.0, []
-
-        # 状態ごとの発生コストの累積和を先に作り、任意区間のランコストを O(1) で引けるようにする。
-        # forbidden_state の inf はここでは混ぜない (prefix sum に一度 inf が入ると、以降の全区間が inf - inf = nan に汚染されてしまうため、禁止判定は区間クエリの run_cost() 側だけで行う)
-        prefix_cost_by_state: dict[str | None, list[float]] = {}
-        for state in candidate_states:
-            running_cost = 0.0
-            prefix = [0.0]
-            for window_index in range(window_count):
-                running_cost += SpeakerClustering._emission_cost(state, profiles[window_index][2], prior_bonus_by_state)
-                prefix.append(running_cost)
-            prefix_cost_by_state[state] = prefix
-
-        def run_cost(start_index: int, end_index: int, state: str | None) -> float:
-            if (
-                forbidden_state is not None
-                and forbidden_window_range is not None
-                and state == forbidden_state
-                and start_index < forbidden_window_range[1]
-                and end_index > forbidden_window_range[0]
-            ):
-                # ラン区間が禁止区間と少しでも重なるなら、その区間全体を禁止状態として扱う
-                return math.inf
-            return prefix_cost_by_state[state][end_index] - prefix_cost_by_state[state][start_index]
-
-        # 音声全体が最小継続窓数に満たない極端に短いセグメントでも解けるよう、実効下限を切り詰める
-        effective_min_run_windows = max(1, min(CLUSTER_SPLIT_MIN_RUN_WINDOWS, window_count))
-
-        # best_cost_by_position[t][s] = (窓 [0, t) を状態 s のランで終える最小コスト, 直前ランへの逆参照)
-        # 逆参照は (直前ランの終了位置 = 今のランの開始位置, 直前ランの状態) で、None なら先頭のラン
-        best_cost_by_position: list[dict[str | None, tuple[float, tuple[int, str | None] | None]]] = [
-            {} for _ in range(window_count + 1)
-        ]
-        # 位置 i における「最小コスト状態」「2番目に小さいコストの状態」を都度求め直さずに済むよう、遷移元探索を O(状態数) から O(1) へ落とすためのキャッシュ
-        top_two_by_position: dict[int, tuple[str | None, float, str | None, float]] = {}
-
-        for position in range(effective_min_run_windows, window_count + 1):
-            for state in candidate_states:
-                best_here: tuple[float, tuple[int, str | None] | None] | None = None
-                for run_length in range(effective_min_run_windows, position + 1):
-                    run_start = position - run_length
-                    current_run_cost = run_cost(run_start, position, state)
-                    if math.isinf(current_run_cost):
-                        continue
-
-                    if run_start == 0:
-                        # 先頭のランには乗り換えペナルティが掛からない
-                        total_cost = current_run_cost
-                        back_pointer = None
-                    else:
-                        top_two = top_two_by_position.get(run_start)
-                        if top_two is None:
-                            continue
-                        best_state, best_state_cost, second_state, second_state_cost = top_two
-                        if state == best_state:
-                            # 直前ランが自分と同じ状態の最小コストだった場合は、2番目に安い他状態を経由する
-                            if second_state is None:
-                                continue
-                            incoming_cost, prev_state = second_state_cost, second_state
-                        else:
-                            incoming_cost, prev_state = best_state_cost, best_state
-                        total_cost = incoming_cost + CLUSTER_SPLIT_TRANSITION_PENALTY + current_run_cost
-                        back_pointer = (run_start, prev_state)
-
-                    if best_here is None or total_cost < best_here[0]:
-                        best_here = (total_cost, back_pointer)
-
-                if best_here is not None:
-                    best_cost_by_position[position][state] = best_here
-
-            # この位置を「直前ラン」として参照する後続の探索のために、上位2状態を確定させておく
-            ranked = sorted(best_cost_by_position[position].items(), key=lambda item: item[1][0])
-            if len(ranked) >= 2:
-                top_two_by_position[position] = (ranked[0][0], ranked[0][1][0], ranked[1][0], ranked[1][1][0])
-            elif len(ranked) == 1:
-                top_two_by_position[position] = (ranked[0][0], ranked[0][1][0], None, math.inf)
-
-        final_costs = best_cost_by_position[window_count]
-        if len(final_costs) == 0:
-            # 全状態が forbidden_state で塞がれ復号不能になった場合の退避 (candidate_states が unknown を含む限り理論上は起きないが、呼び出し側を壊さないための保険)
-            return math.inf, []
-        best_final_state = min(final_costs, key=lambda state: final_costs[state][0])
-        best_total_cost = final_costs[best_final_state][0]
-
-        # ***** 逆参照をたどって状態ランを時系列順に復元する *****
-        runs_reversed: list[tuple[int, int, str | None]] = []
-        cursor_position = window_count
-        cursor_state = best_final_state
-        while True:
-            _total_cost, back_pointer = best_cost_by_position[cursor_position][cursor_state]
-            if back_pointer is None:
-                runs_reversed.append((0, cursor_position, cursor_state))
-                break
-            prev_position, prev_state = back_pointer
-            runs_reversed.append((prev_position, cursor_position, cursor_state))
-            cursor_position = prev_position
-            cursor_state = prev_state
-
-        return best_total_cost, list(reversed(runs_reversed))
-
-    @staticmethod
-    def _refine_boundary_sec(
-        decision_audio: NDArray[np.float32],
-        segment: AudioEventSegment,
-        anchors_by_speaker: dict[str, list[NDArray[np.float32]]],
-        prior_bonus_by_state: dict[str, float],
-        coarse_boundary_sec: float,
-        state_before: str | None,
-        state_after: str | None,
-    ) -> float:
-        """
-        粗探索 (3秒窓) が見つけた境界候補を、その前後 ±1秒だけ 1.5秒窓・0.1秒ホップで再照合し、2状態のコスト差が符号反転する位置へ線形補間で詰める。
-
-        探索範囲 (±1秒 = 2秒) と同じ長さの窓で再照合すると窓が1つしか作れず、精密化が実質発火しない。
-        窓を 1.5秒まで短くすることで ±1秒の範囲内に複数窓を確保し、実際に再照合が機能するようにしている。
-
-        Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
-            segment (AudioEventSegment): 分割対象の発話区間 (探索範囲をこの区間内に収める)
-            anchors_by_speaker (dict[str, list[NDArray[np.float32]]]): 話者ごとのアンカー embedding 群
-            prior_bonus_by_state (dict[str, float]): `_emission_cost` に渡す事前重み
-            coarse_boundary_sec (float): 粗探索で得た境界候補 (窓中心間の中点)
-            state_before (str | None): 境界より前のラン状態
-            state_after (str | None): 境界より後のラン状態
-
-        Returns:
-            float: 精密化した境界秒。再照合で符号反転が見つからない場合は coarse_boundary_sec を返す
-        """
-
-        refine_start_sec = max(segment.start_sec, coarse_boundary_sec - CLUSTER_SPLIT_REFINE_RANGE_SECONDS)
-        refine_end_sec = min(segment.end_sec, coarse_boundary_sec + CLUSTER_SPLIT_REFINE_RANGE_SECONDS)
-        refine_profiles = SpeakerClustering._slide_speaker_scores(
-            decision_audio,
-            refine_start_sec,
-            refine_end_sec,
-            anchors_by_speaker,
-            CLUSTER_SPLIT_REFINE_WINDOW_SECONDS,
-            CLUSTER_SPLIT_REFINE_HOP_SECONDS,
-        )
-        if len(refine_profiles) < 2:
-            # 窓が複数取れないほど探索範囲が狭い場合は、粗探索の境界をそのまま使う
-            return coarse_boundary_sec
-
-        # after 状態のコストから before 状態のコストを引いた差分の時系列を作る (負なら after が優勢)
-        cost_diffs = [
-            (
-                (window_start_sec + window_end_sec) / 2.0,
-                SpeakerClustering._emission_cost(state_after, scores, prior_bonus_by_state)
-                - SpeakerClustering._emission_cost(state_before, scores, prior_bonus_by_state),
-            )
-            for window_start_sec, window_end_sec, scores in refine_profiles
-        ]
-
-        for index in range(1, len(cost_diffs)):
-            prev_center_sec, prev_diff = cost_diffs[index - 1]
-            curr_center_sec, curr_diff = cost_diffs[index]
-            if prev_diff > 0 and curr_diff <= 0:
-                # 符号反転区間を線形補間し、ホップ幅 (0.1秒) より細かい精度で交点を推定する
-                diff_range = prev_diff - curr_diff
-                ratio = prev_diff / diff_range if diff_range > 1e-8 else 0.5
-                return prev_center_sec + ratio * (curr_center_sec - prev_center_sec)
-
-        # 細探索でも after 状態が優勢にならなかった場合は、粗探索の境界をそのまま使う
-        return coarse_boundary_sec
-
-    @staticmethod
-    def _extract_embedding(
+    def extract_embedding(
         decision_audio: NDArray[np.float32],
         start_sec: float,
         end_sec: float,
@@ -850,13 +605,13 @@ class SpeakerClustering:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             start_sec (float): 開始時刻
             end_sec (float): 終了時刻
-            window_seconds (float): モデルに渡す窓長 (秒)。既定はアンカー抽出用の 4秒だが、分割照合の粗探索・細探索では呼び出し側が明示的に指定する
+            window_seconds (float): モデルに渡す窓長 (秒)。4秒に満たない区間はゼロ詰めし、長い区間は先頭から窓長ぶんを使う
 
         Returns:
             NDArray[np.float32]: L2 正規化済み embedding
         """
 
-        model = SpeakerClustering._create_speaker_embedding_model()
+        model = SpeakerAssignment.create_speaker_embedding_model()
         audio_length = len(decision_audio)
         start_index = max(0, round(start_sec * CLUSTERING_SAMPLE_RATE_HZ))
         end_index = min(audio_length, round(end_sec * CLUSTERING_SAMPLE_RATE_HZ))
@@ -879,9 +634,9 @@ class SpeakerClustering:
 
     @staticmethod
     @lru_cache(maxsize=1)
-    def _create_speaker_embedding_model() -> AnimeSpeakerEmbedding:
+    def create_speaker_embedding_model() -> AnimeSpeakerEmbedding:
         """
-        anime-speaker-embedding の VA 版モデルを初期化する。
+        anime-speaker-embedding の VA 版モデルを初期化する。プロセス内で1回だけ読み込み、以後使い回す。
 
         Returns:
             AnimeSpeakerEmbedding: 初期化済みモデル
@@ -892,19 +647,6 @@ class SpeakerClustering:
         model.eval()
         return model
 
-    @staticmethod
-    def _l2_normalize(vector: NDArray[np.float32]) -> NDArray[np.float32]:
-        """
-        L2 ノルムで正規化したベクトルを返す。
 
-        Args:
-            vector (NDArray[np.float32]): 任意ベクトル
-
-        Returns:
-            NDArray[np.float32]: 単位長ベクトル
-        """
-
-        norm = float(np.linalg.norm(vector))
-        if norm < 1e-8:
-            return vector.astype(np.float32)
-        return (vector / norm).astype(np.float32)
+# 旧名。ルーターや外部の呼び出しがこの名前を使っていた期間の互換のために残す
+SpeakerClustering = SpeakerAssignment

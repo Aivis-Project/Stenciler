@@ -1,0 +1,126 @@
+"""
+音量の谷の検出と、谷での話者分割を検証する。
+谷の検出は合成波形で規則を固定し、分割は話者埋め込みモデルを偽の関数に差し替えて判定の流れだけを固定する。
+"""
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from stenciler.utils import boundaries
+from stenciler.utils.boundaries import SpeechBoundaries
+from stenciler.utils.clustering import CLUSTERING_SAMPLE_RATE_HZ, AnchorPool, SpeakerAssignment
+from tests.conftest import unit
+
+
+Tone = Callable[[float, float], NDArray[np.float32]]
+
+
+class TestFindValleys:
+    """`SpeechBoundaries.find_valleys()` の谷の候補の選び方。"""
+
+    def test_locates_the_quiet_gap(self, tone: Tone) -> None:
+        # 2 秒の音、0.3 秒のごく小さい音、2 秒の音。谷は中央の 2.0〜2.3 秒にある
+        audio = np.concatenate([tone(2.0, 0.5), tone(0.3, 0.005), tone(2.0, 0.5)])
+
+        valleys = SpeechBoundaries.find_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ)
+
+        assert len(valleys) == 1
+        assert valleys[0] == pytest.approx(2.15, abs=0.25)
+
+    @pytest.mark.parametrize(
+        'audio_seconds',
+        [pytest.param(0.4, id='shorter-than-two-pieces'), pytest.param(0.9, id='just-below-two-pieces')],
+    )
+    def test_skips_segments_too_short_for_two_pieces(self, tone: Tone, audio_seconds: float) -> None:
+        audio = tone(audio_seconds, 0.5)
+
+        assert SpeechBoundaries.find_valleys(audio, 0.0, audio_seconds) == []
+
+    def test_ignores_flat_loud_audio(self, tone: Tone) -> None:
+        audio = tone(5.0, 0.5)
+
+        assert SpeechBoundaries.find_valleys(audio, 0.0, 5.0) == []
+
+    def test_keeps_valleys_apart(self, tone: Tone) -> None:
+        # 0.1 秒おきに 2 つの休止があっても、間隔の下限 (0.3 秒) より近い谷は 1 つにまとめる
+        audio = np.concatenate([tone(2.0, 0.5), tone(0.1, 0.005), tone(0.1, 0.5), tone(0.1, 0.005), tone(2.0, 0.5)])
+
+        valleys = SpeechBoundaries.find_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ)
+
+        assert len(valleys) == 1
+
+
+class TestSplitAtValleys:
+    """`SpeechBoundaries.split_at_valleys()` の分割判定。埋め込みは時刻から決まる偽の関数に差し替える。"""
+
+    @pytest.fixture
+    def two_speaker_audio(self, tone: Tone) -> NDArray[np.float32]:
+        # 前半 2 秒と後半 2 秒の間に 0.3 秒の休止がある区間
+        return np.concatenate([tone(2.0, 0.5), tone(0.3, 0.005), tone(2.0, 0.5)])
+
+    @pytest.fixture
+    def fake_embedding(self, monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
+        """
+        `extract_embedding()` を「2.15 秒より前は話者 a、後は話者 b」のベクトルを返す偽物に差し替える。
+        引数で「前後とも同じ話者」にも切り替えられる。
+        """
+
+        rng = np.random.default_rng(0)
+        vectors = {'a': unit(rng.normal(size=32)), 'b': unit(rng.normal(size=32))}
+
+        def install(same_speaker: bool) -> None:
+            def fake(
+                decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, window_seconds: float = 4.0
+            ) -> NDArray[np.float32]:
+                center = (start_sec + end_sec) / 2
+                return vectors['a'] if same_speaker or center < 2.15 else vectors['b']
+
+            monkeypatch.setattr(SpeakerAssignment, 'extract_embedding', staticmethod(fake))
+
+        # テスト側からも同じ話者ベクトルでアンカー集合を作れるように、fixture の属性で公開する
+        install.vectors = vectors  # type: ignore[attr-defined]
+        return install
+
+    def test_splits_where_speakers_change(
+        self, two_speaker_audio: NDArray[np.float32], fake_embedding: Callable[[bool], None]
+    ) -> None:
+        fake_embedding(False)
+        vectors = fake_embedding.vectors  # type: ignore[attr-defined]
+        pool = AnchorPool(np.zeros((0, 32), dtype=np.float32), {'a': [vectors['a']], 'b': [vectors['b']]}, {})
+
+        fragments = SpeechBoundaries.split_at_valleys(
+            two_speaker_audio, 0.0, len(two_speaker_audio) / CLUSTERING_SAMPLE_RATE_HZ, pool
+        )
+
+        assert [fragment[2] for fragment in fragments] == ['a', 'b']
+        assert fragments[0][1] == pytest.approx(2.15, abs=0.25)
+        assert fragments[1][0] == fragments[0][1]
+
+    def test_does_not_split_when_both_sides_are_the_same_speaker(
+        self, two_speaker_audio: NDArray[np.float32], fake_embedding: Callable[[bool], None]
+    ) -> None:
+        fake_embedding(True)
+        vectors = fake_embedding.vectors  # type: ignore[attr-defined]
+        pool = AnchorPool(np.zeros((0, 32), dtype=np.float32), {'a': [vectors['a']], 'b': [vectors['b']]}, {})
+
+        fragments = SpeechBoundaries.split_at_valleys(
+            two_speaker_audio, 0.0, len(two_speaker_audio) / CLUSTERING_SAMPLE_RATE_HZ, pool
+        )
+
+        assert fragments == []
+
+    def test_does_not_split_without_valley(self, tone: Tone, fake_embedding: Callable[[bool], None]) -> None:
+        fake_embedding(False)
+        vectors = fake_embedding.vectors  # type: ignore[attr-defined]
+        pool = AnchorPool(np.zeros((0, 32), dtype=np.float32), {'a': [vectors['a']], 'b': [vectors['b']]}, {})
+        audio = tone(4.3, 0.5)
+
+        assert SpeechBoundaries.split_at_valleys(audio, 0.0, 4.3, pool) == []
+
+    def test_constants_are_consistent(self) -> None:
+        # 片の最小長は照合に使う片の長さより短く、谷の間隔は片の最小長以下でなければ候補が成立しない
+        assert boundaries.VALLEY_MIN_PIECE_SECONDS <= boundaries.VALLEY_PROBE_SECONDS
+        assert boundaries.VALLEY_MIN_SPACING_SECONDS <= boundaries.VALLEY_MIN_PIECE_SECONDS
