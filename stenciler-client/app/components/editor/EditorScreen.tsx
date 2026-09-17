@@ -1,6 +1,6 @@
 import { Icon } from '@iconify-icon/react';
 import { effect } from '@preact/signals-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import { TRACK_HEADER_WIDTH } from '~/constants';
 import { useDraggingCursor } from '~/hooks/useDraggingCursor';
@@ -16,7 +16,11 @@ import {
     trackHeight,
     viewportWidth,
 } from '~/stores/editor';
-import { setTimelineZoom } from '~/utils/timeline-zoom';
+import {
+    flushPendingZoomScrollLeft,
+    setTimelineZoom,
+    shouldIgnoreTimelineScrollEvent,
+} from '~/utils/timeline-zoom';
 
 import EditorHeader from './EditorHeader';
 import FloatingZoom from './FloatingZoom';
@@ -71,6 +75,20 @@ export default function EditorScreen() {
         return () => node.removeEventListener('wheel', onWheel);
     }, []);
 
+    // ズームで幅が描画された直後に、プレイヘッドが画面上で動かない scrollLeft を載せる
+    useLayoutEffect(() => {
+        const node = trackContainerRef.current;
+        if (node === null) {
+            return;
+        }
+        if (flushPendingZoomScrollLeft(node) === false) {
+            // 描画直後でも幅が追いつかないときは、次フレームで今の幅の上限まで載せる
+            requestAnimationFrame(() => {
+                flushPendingZoomScrollLeft(node, true);
+            });
+        }
+    });
+
     // signal の値変更を scrollContainer の物理スクロール位置に反映する (自動ページめくり用)
     useEffect(() => {
         const node = trackContainerRef.current;
@@ -80,6 +98,10 @@ export default function EditorScreen() {
         // React の再レンダリングを介さず、自動ページめくりによる signal の変更だけを物理スクロール位置へ同期する
         return effect(() => {
             const desiredScrollLeft = scrollLeft.value;
+            // ズームで決めた位置は、幅が描画されてから useLayoutEffect で載せる
+            if (shouldIgnoreTimelineScrollEvent() === true) {
+                return;
+            }
             if (Math.abs(node.scrollLeft - desiredScrollLeft) > 1) {
                 node.scrollLeft = desiredScrollLeft;
             }
@@ -99,6 +121,10 @@ export default function EditorScreen() {
                     data-track-scroll-container
                     className="scrollbar-wide absolute inset-0 overflow-auto"
                     onScroll={(event) => {
+                        // ズームで決めた scrollLeft は、幅が描画されるまで signal に残す
+                        if (shouldIgnoreTimelineScrollEvent() === true) {
+                            return;
+                        }
                         scrollLeft.value = event.currentTarget.scrollLeft;
                         // スクロールだけでは通常変わらない幅は、実際に変化した場合だけ signal へ反映する
                         if (viewportWidth.value !== event.currentTarget.clientWidth) {
