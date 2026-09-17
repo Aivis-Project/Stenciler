@@ -33,9 +33,6 @@ class AudioPreprocessing:
     # 目標ラウドネス (LUFS)
     ## Irodori-TTS の学習・推論が音声を揃える値と同じで、書き出したクリップをそのまま参照や学習に使ったときに音量感が合う
     TARGET_LOUDNESS_LUFS = -16.0
-    # ラウドネスの下限値 (LUFS)
-    ## 完全無音のように測定値が定義できない入力でも、-inf を後段へ流さずこの値として扱う
-    LOUDNESS_FLOOR_LUFS = -70.0
     # 個別にゲインを掛ける対象とみなす最小ラウドネス (LUFS)
     ## これを下回る範囲は発話を含まないと判断し、ノイズだけの範囲が極端に増幅されるのを避ける
     MEASURABLE_LOUDNESS_LUFS = -60.0

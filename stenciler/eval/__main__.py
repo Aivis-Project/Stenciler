@@ -96,12 +96,14 @@ class GoldProject:
         # 話者 ID → 表示名と、その他 (ガヤ) トラックかどうか
         self.speaker_names: dict[str, str] = {speaker.id: speaker.name for speaker in project.speakers}
         self.other_speaker_ids: set[str] = {speaker.id for speaker in project.speakers if speaker.kind == 'other'}
-        # 手動リージョン (時系列順)
+        # 手動リージョン (時系列順)。話者一覧に無い話者 ID を持つリージョン (壊れた保存物) は正解に使わない
         self.manual_regions: list[GoldRegion] = sorted(
             [
                 region
                 for region in project.regions
-                if region.origin == 'manual' and region.speaker_id not in self.other_speaker_ids
+                if region.origin == 'manual'
+                and region.speaker_id in self.speaker_names
+                and region.speaker_id not in self.other_speaker_ids
             ],
             key=lambda region: region.start_sec,
         )
@@ -272,9 +274,10 @@ def RunBoundaries(args: argparse.Namespace) -> None:
         return AnchorPool(gold.embeddings, anchors, result.pseudo_anchor_indices)
 
     # 正解の交代点: 1つの検出区間の中で、話者の違う手動リージョンが隣接している位置 (その中点)
-    change_points: list[tuple[AudioEventSegment, list[float]]] = []
-    single_speaker_segments: list[AudioEventSegment] = []
-    for segment in gold.segments:
+    # 区間は index と一緒に持ち、同じ時刻の区間が重複していても投票から除外する区間を取り違えないようにする
+    change_points: list[tuple[int, AudioEventSegment, list[float]]] = []
+    single_speaker_segments: list[tuple[int, AudioEventSegment]] = []
+    for segment_index, segment in enumerate(gold.segments):
         regions = [region for region in gold.manual_regions if GoldProject.overlap(segment, region) > 0.2]
         points = [
             (regions[k].end_sec + regions[k + 1].start_sec) / 2
@@ -288,42 +291,48 @@ def RunBoundaries(args: argparse.Namespace) -> None:
             if segment.start_sec + VALLEY_MIN_PIECE_SECONDS < point < segment.end_sec - VALLEY_MIN_PIECE_SECONDS
         ]
         if len(points) > 0:
-            change_points.append((segment, points))
+            change_points.append((segment_index, segment, points))
         elif (
             len(regions) == 1
             and GoldProject.overlap(segment, regions[0]) >= 0.8 * (segment.end_sec - segment.start_sec)
             and segment.end_sec - segment.start_sec >= 1.5
         ):
-            single_speaker_segments.append(segment)
+            single_speaker_segments.append((segment_index, segment))
 
-    hit = total = 0
-    for segment, points in change_points:
-        segment_index = gold.segments.index(segment)
+    # 評価する区間と重ならない手動リージョンが 1 件も無ければ投票の相手がいないので、その区間は母数に入れない
+    hit = total = skipped = 0
+    for segment_index, segment, points in change_points:
+        pool = pool_excluding(segment)
+        if len(pool.speaker_ids) == 0:
+            skipped += 1
+            continue
         fragments = SpeechBoundaries.split_at_valleys(
-            gold.decision_audio, segment.start_sec, segment.end_sec, pool_excluding(segment), segment_index
+            gold.decision_audio, segment.start_sec, segment.end_sec, pool, segment_index
         )
         cuts = [fragment[0] for fragment in fragments[1:]]
         for point in points:
             total += 1
             hit += any(abs(cut - point) <= 0.3 for cut in cuts)
-    false_split = sum(
-        1
-        for segment in single_speaker_segments
-        if len(
-            SpeechBoundaries.split_at_valleys(
-                gold.decision_audio,
-                segment.start_sec,
-                segment.end_sec,
-                pool_excluding(segment),
-                gold.segments.index(segment),
+    evaluated_single = false_split = 0
+    for segment_index, segment in single_speaker_segments:
+        pool = pool_excluding(segment)
+        if len(pool.speaker_ids) == 0:
+            skipped += 1
+            continue
+        evaluated_single += 1
+        if (
+            len(
+                SpeechBoundaries.split_at_valleys(
+                    gold.decision_audio, segment.start_sec, segment.end_sec, pool, segment_index
+                )
             )
-        )
-        > 1
-    )
-    print(f'交代点 {total} 箇所: 0.3 秒以内に境界を置けた割合 {hit / max(1, total):.3f}')
+            > 1
+        ):
+            false_split += 1
     print(
-        f'単一話者の区間 {len(single_speaker_segments)} 件: 誤って分割した割合 {false_split / max(1, len(single_speaker_segments)):.3f}'
+        f'交代点 {total} 箇所: 0.3 秒以内に境界を置けた割合 {hit / max(1, total):.3f} (アンカーの無い区間 {skipped} 件は除外)'
     )
+    print(f'単一話者の区間 {evaluated_single} 件: 誤って分割した割合 {false_split / max(1, evaluated_single):.3f}')
 
 
 def RunTarget(args: argparse.Namespace) -> None:
