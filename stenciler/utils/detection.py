@@ -188,6 +188,7 @@ class AudioEventDetection:
         # ***** 終端を後ろへ伸ばす *****
         # 自分の終端より後まで続く他のイベントのうち、最も早く始まるものの開始を上限にする
         # そのイベントが自分と重なっていれば上限が終端より前になり、境界は動かない
+        extended_end_indices: set[int] = set()
         extended_end_count = 0
         for index, segment in enumerate(sorted_segments):
             if segment.event != 'speech':
@@ -199,11 +200,13 @@ class AudioEventDetection:
             )
             if new_end_window is not None and new_end_window > end_windows[index]:
                 end_windows[index] = new_end_window
+                extended_end_indices.add(index)
                 extended_end_count += 1
 
         # ***** 先頭を前へ伸ばす *****
         # 自分の先頭より前に始まる他のイベントのうち、最も遅く終わるものの終端を下限にする
         # 終端は上で伸ばした後の値なので、伸ばした区間同士は重ならない
+        extended_start_indices: set[int] = set()
         extended_start_count = 0
         for index, segment in enumerate(sorted_segments):
             if segment.event != 'speech':
@@ -215,18 +218,17 @@ class AudioEventDetection:
             )
             if new_start_window is not None and new_start_window < start_windows[index]:
                 start_windows[index] = new_start_window
+                extended_start_indices.add(index)
                 extended_start_count += 1
 
         extended_segments: list[AudioEventSegment] = []
         for index, segment in enumerate(sorted_segments):
-            new_start_sec = float(start_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
-            new_end_sec = float(end_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
-            # 境界が動いていない区間は検出器の値をそのまま保ち、窓への丸めで秒数がずれないようにする
+            # 伸ばした境界だけ窓の秒数へ置き、それ以外は検出器が出した秒数を保つ
             update: dict[str, float] = {}
-            if new_start_sec < segment.start_sec:
-                update['start_sec'] = new_start_sec
-            if new_end_sec > segment.end_sec:
-                update['end_sec'] = new_end_sec
+            if index in extended_start_indices:
+                update['start_sec'] = float(start_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
+            if index in extended_end_indices:
+                update['end_sec'] = float(end_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
             extended_segments.append(segment.model_copy(update=update) if len(update) > 0 else segment)
 
         if extended_start_count > 0 or extended_end_count > 0:
