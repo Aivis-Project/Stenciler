@@ -41,7 +41,7 @@
   - `stenciler-client/app/openapi/` 配下は自動生成物なので、**手書きでの編集は禁止**
 - バックエンド (`stenciler/`) のコードは将来ライブラリとして使えるようにするため、CLI 起動 (`__main__.py`) に密結合しないこと
   - ルーター・ユーティリティ・ロジックは pure な Python 関数として書き、FastAPI 固有のオブジェクト (Request / Response) に依存しすぎないこと
-- **複雑なアルゴリズム・ロジックをルーター (`routers/`) に直接実装しないこと**。ルーターの責務は HTTP 境界 (multipart のパース・バリデーション・レスポンス構築) に限定し、信号処理や判定ロジックは専用モジュール (例: 話者クラスタリングは `stenciler/utils/clustering.py`) へ切り出す。純粋関数群は `staticmethod` / `classmethod` を持つクラスへ集約する
+- **複雑なアルゴリズム・ロジックをルーター (`routers/`) に直接実装しないこと**。ルーターの責務は HTTP 境界 (multipart のパース・バリデーション・レスポンス構築) に限定し、信号処理や判定ロジックは核パッケージ (音声側は `stenciler/audio/`、話者側は `stenciler/speakers/`。例: 話者の割当は `stenciler/speakers/assignment.py`) へ切り出す。純粋関数群は `staticmethod` / `classmethod` を持つクラスへ集約する
 - **このリポジトリは将来公開予定である**。コード・コメント・コミットメッセージ・テスト・UI の例示に、非公開のリポジトリや文書への参照と、内部の作業経緯を指す語を書かないこと。設計判断の理由は、このリポジトリだけを読む外部開発者に通じる形で自足させて書く
 - **日本語のコメント・Docstring で、行長を理由にした文中の機械的な折り返しをしないこと**。改行してよいのは文の切れ目・意味の単位だけで、単語や文の途中で行長のために折り返さない。1文はなるべく1行に書き、文の切れ目で改行すると行が多少長くなる場合も、行長の数値より文章のまとまりとしての視覚的な美しさを優先する (ruff の行長検査 E501 はこのリポジトリでは有効化しておらず、コメント行が line-length の目安を超えても lint は通る)
 - **ログのファイル出力はしない**。Stenciler は永続的に起動するサーバではなく、作業中だけ立ち上げて使うため、標準エラー出力のみで十分
@@ -195,7 +195,7 @@ Stenciler の目的は、長尺音声からモデル学習やゼロショット�
 歌唱や音楽に達したら隣接する発話のゲインの適用を止め、発話の外にあるイベントは元の波形を保つ。  
 発話に BGM が重なる部分は、発話と一体の波形として正規化する。
 
-目標ラウドネスは -16 LUFS とし、Irodori-TTS の torch 実装を `utils/audiotools_loudness.py` へ出典・版・ライセンスとともに取り込んで利用する。  
+目標ラウドネスは -16 LUFS とし、Irodori-TTS の torch 実装を `audio/loudness.py` へ出典・版・ライセンスとともに取り込んで利用する。  
 ピークを収めるための減衰も連続発話区間ごとに行い、離れた区間の大きなピークが他の発話まで小さくすることを防ぐ。  
 ラウドネスが -60 LUFS 未満の範囲は検出用の増幅前に判定し、増幅せずに保持する。  
 ノイズだけの範囲が極端に増幅されるのを避けるためである。
@@ -237,13 +237,15 @@ Stenciler の目的は、長尺音声からモデル学習やゼロショット�
 
 普通の Python パッケージとして配置している (将来ライブラリとして使える設計にするため、`server/` ディレクトリで切らない)。
 
-- `__init__.py`: パッケージマーカー (空)
 - `__main__.py`: CLI エントリポイント (`python -m stenciler` で起動。typer + uvicorn)
 - `app.py`: FastAPI アプリケーションやルーターの初期化・ライフサイクル管理
 - `constants.py`: サーバー全体で用いられるグローバル定数 (`VERSION`, `BASE_DIR`, `CLIENT_DIR`, `LOGGING_CONFIG` 等)
 - `logging.py`: ロギング設定 (`from stenciler import logging` で使う)
-- `routers/`: API ルートハンドラー (機能ごとにファイル分割)
-- `utils/__init__.py`: ユーティリティ関数とヘルパー (アルファベット順、UpperCamelCase で実装)
+- `routers/`: API ルートハンドラー (機能ごとにファイル分割)。HTTP 境界だけを担当し、処理の本体は核パッケージを呼ぶ
+- `audio/`: 音声側の核パッケージ。`io.py` (`AudioIO`: 復号・リサンプル・FLAC 出力)・`preprocessing.py` (`AudioPreprocessing`: ラウドネスの正規化と無音短縮)・`loudness.py` (Irodori-TTS から取り込んだラウドネス測定)・`detection.py` (`AudioEventDetection`: 発話・歌唱・音楽の検出)
+- `speakers/`: 話者側の核パッケージ。`assignment.py` (`SpeakerAssignment` / `AnchorPool`: 手動アンカーからの近傍投票と擬似アンカーの反復)・`boundaries.py` (`SpeechBoundaries`: 音量の谷を候補にした話者交代の分割)
+- `eval/`: 手動アノテーション済みのプロジェクト JSON を正解にして話者割当と話者境界を評価するコマンド (`python -m stenciler.eval`)
+- `__init__.py`: 核パッケージの公開 API の再エクスポート。外部のプログラムはここから import し、FastAPI を読み込まずに使える
 
 ---
 
