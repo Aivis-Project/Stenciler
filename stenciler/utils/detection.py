@@ -427,6 +427,26 @@ class AudioEventDetection:
         return float(min(max(mean_probability, 0.0), 1.0))
 
     @staticmethod
+    def load_detectors() -> None:
+        """
+        音響イベント検出器と通常版 VAD をプロセス内のキャッシュへ読み込む。
+        最初の検出に読み込み時間を混ぜたくない呼び出し側 (複数ファイルを続けて処理するパイプラインなど) が、処理の前に呼ぶ。
+        """
+
+        AudioEventDetection._create_firered_aed()
+        AudioEventDetection._create_firered_vad()
+
+    @staticmethod
+    def release_detectors() -> None:
+        """
+        キャッシュしている検出器への参照を捨て、GPU と CPU のメモリを解放できる状態にする。
+        次に検出を呼べば改めて読み込まれるので、検出の後に別の大きなモデルを同じ GPU へ載せる呼び出し側が使う。
+        """
+
+        AudioEventDetection._create_firered_aed.cache_clear()
+        AudioEventDetection._create_firered_vad.cache_clear()
+
+    @staticmethod
     @lru_cache(maxsize=1)
     def _resolve_firered_aed_model_dir() -> Path:
         """

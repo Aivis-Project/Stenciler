@@ -103,7 +103,7 @@ class SpeechBoundaries:
         start_sec: float,
         end_sec: float,
         pool: AnchorPool,
-    ) -> list[tuple[float, float, str | None, float]]:
+    ) -> list[tuple[float, float, str | None, float, float]]:
         """
         発話区間を、話者が切り替わる谷で分割する。
 
@@ -114,7 +114,7 @@ class SpeechBoundaries:
             pool (AnchorPool): 話者の投票に使うアンカー集合
 
         Returns:
-            list[tuple[float, float, str | None, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin)。分割しない場合は空
+            list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
         """
 
         from stenciler.utils.clustering import SpeakerAssignment
@@ -152,10 +152,11 @@ class SpeechBoundaries:
             return []
 
         # 分割後の各断片を改めて投票にかけ、断片ごとの話者と確信度を決める
-        fragments: list[tuple[float, float, str | None, float]] = []
+        # 類似度の絶対値も返し、呼び出し側が区間単位の割当と同じ下限を断片にも課せるようにする
+        fragments: list[tuple[float, float, str | None, float, float]] = []
         bounds = [start_sec, *cut_points, end_sec]
         for fragment_start_sec, fragment_end_sec in itertools.pairwise(bounds):
             embedding = SpeakerAssignment.extract_embedding(decision_audio, fragment_start_sec, fragment_end_sec)
-            speaker_id, margin, _ = pool.vote(embedding)
-            fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin))
+            speaker_id, margin, top_similarity = pool.vote(embedding)
+            fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin, top_similarity))
         return fragments

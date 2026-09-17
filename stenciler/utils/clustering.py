@@ -265,9 +265,19 @@ class SpeakerAssignment:
             fragments = SpeechBoundaries.split_at_valleys(decision_audio, segment.start_sec, segment.end_sec, pool)
             if len(fragments) > 1:
                 split_segment_count += 1
-                for fragment_start_sec, fragment_end_sec, fragment_speaker_id, fragment_margin in fragments:
-                    if fragment_speaker_id is None or fragment_speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX):
-                        # 話者を特定できなかった断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
+                for (
+                    fragment_start_sec,
+                    fragment_end_sec,
+                    fragment_speaker_id,
+                    fragment_margin,
+                    fragment_similarity,
+                ) in fragments:
+                    if (
+                        fragment_speaker_id is None
+                        or fragment_speaker_id.startswith(COMPETITOR_SPEAKER_PREFIX)
+                        or fragment_similarity < similarity_floor
+                    ):
+                        # 話者を特定できなかった断片や、どの話者にも似ていない断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
                         blocking_ranges.append((fragment_start_sec, fragment_end_sec))
                         rejected_count += 1
                         continue
@@ -646,6 +656,15 @@ class SpeakerAssignment:
         model = AnimeSpeakerEmbedding(variant='va')
         model.eval()
         return model
+
+    @staticmethod
+    def release_speaker_embedding_model() -> None:
+        """
+        キャッシュしている話者埋め込みモデルへの参照を捨て、GPU と CPU のメモリを解放できる状態にする。
+        次に埋め込みを取れば改めて読み込まれるので、割当の後に別の大きなモデルを同じ GPU へ載せる呼び出し側が使う。
+        """
+
+        SpeakerAssignment.create_speaker_embedding_model.cache_clear()
 
 
 # 旧名。ルーターや外部の呼び出しがこの名前を使っていた期間の互換のために残す
