@@ -157,7 +157,9 @@ function getPersistentSoundTouchNode(context: AudioContext): SoundTouchWorkletNo
     const node = new AudioWorkletNode(context, SOUNDTOUCH_PROCESSOR_NAME, {
         numberOfInputs: 1,
         numberOfOutputs: 1,
-        outputChannelCount: [1],
+        channelCount: 2,
+        // SoundTouch のパイプはステレオなので、出力も 2ch にして左右を別バッファへ書く
+        outputChannelCount: [2],
     });
     persistentSoundTouchNodes.set(context, node);
     return node;
@@ -699,6 +701,11 @@ export function setPlaybackRate(rate: number): void {
                 activePlaybackSession.soundTouchNode,
                 nextRate,
             );
+            // ソロの gain 予定はソース秒を再生速度で割った wall-clock に置く
+            // 速度だけ変えてグラフを組み直さないときは、いまの再生位置から予定を書き直す
+            if (isPlaying.value === true && context !== null) {
+                applySoloAutomation(activePlaybackSession.gain, playheadSec.value, context.currentTime);
+            }
         }
     }
     markProjectDirty();

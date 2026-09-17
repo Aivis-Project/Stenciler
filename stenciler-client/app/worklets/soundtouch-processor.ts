@@ -88,7 +88,10 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
         }
         const rightInput = input.length > 1 && input[1] !== undefined ? input[1] : leftInput;
         const leftOutput = output[0];
-        const rightOutput = output.length > 1 && output[1] !== undefined ? output[1] : leftOutput;
+        const rightOutput = output.length > 1 && output[1] !== undefined ? output[1] : undefined;
+        // 出力が 1ch だと左右が同じバッファになり、右を後から書くと左が消える
+        // そのときは左右の平均を 1 本に載せる
+        const isStereoOutput = rightOutput !== undefined && rightOutput !== leftOutput;
         const frameCount = leftInput.length;
         if (this.samples.length < frameCount * 2) {
             this.samples = new Float32Array(frameCount * 2);
@@ -117,13 +120,21 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
             for (let index = 0; index < toExtract; index += 1) {
                 const left = extracted[index * 2];
                 const right = extracted[index * 2 + 1];
-                leftOutput[index] = Number.isFinite(left) === true ? left : 0;
-                rightOutput[index] = Number.isFinite(right) === true ? right : 0;
+                const safeLeft = Number.isFinite(left) === true ? left : 0;
+                const safeRight = Number.isFinite(right) === true ? right : 0;
+                if (isStereoOutput === true && rightOutput !== undefined) {
+                    leftOutput[index] = safeLeft;
+                    rightOutput[index] = safeRight;
+                } else {
+                    leftOutput[index] = (safeLeft + safeRight) * 0.5;
+                }
             }
         }
         for (let index = toExtract; index < frameCount; index += 1) {
             leftOutput[index] = 0;
-            rightOutput[index] = 0;
+            if (isStereoOutput === true && rightOutput !== undefined) {
+                rightOutput[index] = 0;
+            }
         }
         return true;
     }
