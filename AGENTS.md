@@ -27,6 +27,11 @@
 - `stenciler-client/` と `stenciler/` の変更は、内容が同じレビュー対応でも絶対に同じコミットに入れない
   - コミット履歴から影響範囲を即座に判断できるように、Client 変更は `[Client]`、Server 変更は `[Server]` のコミットへ必ず分割する
   - `AGENTS.md` などルート直下の運用ルール変更は、Client / Server の実装変更と混ぜず `[AGENTS.md]` `[.gitignore]` などの独立したコミットにする
+- ビルド済みフロントエンド (`stenciler-client/dist/`) は Git 管理する。リポジトリを clone した人が毎回 `yarn build` しなくても WebUI を使えるように、あえて成果物をリポジトリへ含めている
+  - Python と `stenciler` コマンドだけで起動できるようにするためでもある
+  - フロントエンドの実装を変えたあとは、定期的にキリのいいところで `stenciler-client/` へ移動して `yarn build` し、`stenciler-client/dist/` の更新だけを単独コミットする
+  - コミットメッセージは過去の例に合わせ、要約行だけ `Update: [Client] ビルドを更新` とする
+  - dist の更新は実装の `[Client]` コミットと混ぜず、独立したコミットにする
 - フロントエンド (Remix) は **CSR のみ** で動作する。SSR は使わない (ローカル用途で SEO・OGP が不要なため)
 - フロントエンドは Chromium 系ブラウザ (Chrome / Edge 等) のみサポートする。Firefox / Safari / モバイル環境は UA 判定で明示的に弾く
   - File System Access API・Web Audio API の FLAC デコードなど Chromium 限定 API を多用するため
@@ -201,7 +206,7 @@ Stenciler の目的は、長尺音声からモデル学習やゼロショット�
 - `.eslintrc.cjs`: ESLint コードスタイル設定
 - `.stylelintrc.json`: Stylelint コードスタイル設定
 - `openapi-ts.config.ts`: `@hey-api/openapi-ts` の設定
-- `dist/`: ビルド成果物 (Git 管理に含める。Python の依存だけで配信できるようにするため)
+- `dist/`: ビルド成果物。リポジトリを clone した人が毎回フロントエンドをビルドしなくても使えるように、あえて Git 管理している (Python の依存だけで配信するためでもある)。更新はキリのいいところで dist だけを単独コミットする
 
 ### サーバー (`stenciler/`)
 
@@ -419,3 +424,16 @@ TypeScript の型エラーが出ていたら、バックエンドの API 定義�
 - フロントエンドは `cd stenciler-client && yarn dev` で別途起動 (port 10400)
 - フロントエンドの `/api/*` は Vite の dev proxy 経由でバックエンド (10401) に転送される
 - ビルド済みフロントエンド (`stenciler-client/dist/`) はバックエンドが配信できる構成にする
+
+### フロントエンドの dist 更新
+
+`stenciler-client/dist/` は Git 管理している。リポジトリを clone した人が Node.js や yarn を用意せずに `stenciler` コマンドで WebUI を使えるようにするためである。
+
+フロントエンドの実装を変えたあとは、キリのいいところで次を実行し、dist の更新だけを単独コミットする。
+
+```bash
+cd stenciler-client
+yarn build
+```
+
+コミットメッセージは過去の例に合わせ、要約行だけ `Update: [Client] ビルドを更新` とする。実装の `[Client]` コミットや `[Server]` / `[AGENTS.md]` とは分けて残す。
