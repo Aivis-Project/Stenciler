@@ -17,7 +17,7 @@ import {
     trackHeight,
 } from '~/stores/editor';
 import { seek, startPlayback } from '~/utils/playback';
-import { addRegion } from '~/utils/regions';
+import { addRegion, deleteRegions } from '~/utils/regions';
 import { beginMarqueeSelection, clearRegionSelection } from '~/utils/selection';
 import { snapSecond } from '~/utils/snapping';
 
@@ -166,6 +166,22 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         inflightRegion.value = null;
     };
 
+    // この話者の自動検出の提案 (まだ人が手を入れていない区間) だけを消す
+    // 誰も喋っていない箇所に出た誤検出は、手動で置き直したあとに残ってしまうため、手動リージョンを守ったまま提案だけを片付ける入口を用意している
+    const deleteAutoRegions = () => {
+        const autoRegionIds = new Set(
+            regions.value
+                .filter((region) => region.speakerId === speaker.id && region.origin === 'auto')
+                .map((region) => region.id),
+        );
+        if (autoRegionIds.size === 0) {
+            showSnackbar('warning', `${speaker.name} には自動検出の提案が残っていません。手動で置いた区間や編集済みの区間はこのボタンでは消えません。`);
+            return;
+        }
+        deleteRegions(autoRegionIds);
+        showSnackbar('success', `${speaker.name} の自動検出の提案${autoRegionIds.size}件を削除しました。手動で置いた区間や編集済みの区間は残っています。`);
+    };
+
     const toggleSolo = () => {
         speakers.value = speakers.value.map((item) => (
             item.id === speaker.id ? { ...item, isSolo: !item.isSolo } : item
@@ -212,6 +228,16 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
                                 onPress={toggleSolo}
                             >
                                 <Icon icon="solar:volume-loud-bold" width={18} />
+                            </Button>
+                        </Tooltip>
+                        <Tooltip content="この話者の自動検出の提案だけを削除 (手動で置いた区間や編集済みの区間は残す)">
+                            <Button
+                                size="sm"
+                                isIconOnly
+                                aria-label={`${speaker.name} の自動検出の提案だけを削除`}
+                                onPress={deleteAutoRegions}
+                            >
+                                <Icon icon="solar:trash-bin-minimalistic-bold" width={18} />
                             </Button>
                         </Tooltip>
                     </div>
