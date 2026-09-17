@@ -132,13 +132,13 @@ export default function StartScreen() {
                     </p>
                 </div>
 
-                <div className="mt-5 grid items-stretch gap-4 lg:grid-cols-[0.9fr_1.1fr]">
+                <div className="mt-5 grid items-stretch gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
                     <div className="flex h-full flex-col rounded-lg border border-app bg-app-dark/50 p-4 text-center">
                         <div className="flex flex-1 flex-col items-center justify-center">
                             <Icon icon="solar:magic-stick-3-bold" width={30} className="text-app-primary" />
                             <h2 className="mt-3 font-bold">音声を聞きやすく整える</h2>
                             <p className="mt-3 max-w-md text-sm leading-6 text-app-light">
-                                音量と長い無音を調整した 16bit FLAC を作成します。元音声の精度を保って切り出す場合は、そのまま右側で音声を選択できます。
+                                音量を揃え、長い無音を短くした FLAC を作成します。編集を始める前に、まず前処理を通すことをおすすめします。
                             </p>
                             <Button
                                 className="mt-5 w-full justify-center"
@@ -163,7 +163,7 @@ export default function StartScreen() {
                             </div>
                         </div>
 
-                        <div className="mt-4 grid gap-3">
+                        <div className="mt-4 grid grid-cols-1 gap-3">
                             <div className={[
                                 'rounded-lg border p-3 transition',
                                 startAudioFile.value === null ? 'border-transparent bg-app-light' : 'border-app-primary bg-app-primary/10 ring-1 ring-app-primary',
