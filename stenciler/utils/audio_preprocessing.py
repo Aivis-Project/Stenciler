@@ -20,7 +20,7 @@ class ContinuousSpeechRange:
     # 発話が含まれる範囲 (ラウドネスの測定に使う)
     speech_start_sec: float
     speech_end_sec: float
-    # ゲインを適用する範囲 (前後の無音を隣の区間と中央で分けたもの)
+    # ゲインを適用する範囲 (前後の無音を含み、発話の外にある歌唱や音楽の手前まで)
     apply_start_sec: float
     apply_end_sec: float
 
@@ -133,7 +133,8 @@ class AudioPreprocessing:
         連続発話区間ごとにラウドネスを測り直し、区間単位のゲインへ揃える。
 
         長尺音声全体に一律のゲインを掛けると、局所的に大きな声があるファイルで小さな発話が十分に持ち上がらない。
-        区間の前後に残した無音は隣の区間と中央で分け合うので、ゲインの切り替わりは必ず最も静かな位置に来る。
+        区間の前後に残した無音は隣の区間と中央で分け合い、ゲインの切り替わりが耳に付きにくいようにする。
+        発話の外にある歌唱や音楽は適用範囲から外し、隣の発話のゲインやピーク調整で音量が変わることを防ぐ。
 
         Args:
             audio (NDArray[np.float32]): 全体のゲインを掛ける前の mono 音声
@@ -179,7 +180,8 @@ class AudioPreprocessing:
         音響イベント区間から、ゲインを1つに揃える連続発話区間を組み立てる。
 
         1秒以上の無音があれば区間を切る。無音が1秒未満でも、その間に歌唱や音楽があれば別の場面なので切る。
-        区間の前後の無音は隣の区間と中央で分け合い、音声のすべての位置がいずれかの区間へ属するようにする。
+        区間の前後の無音は隣の区間と中央で分け合い、歌唱や音楽に達したらそこでゲインの適用範囲を止める。
+        発話に重なる BGM は発話と分けてゲインを掛けられないため、発話の範囲を優先する。
 
         Args:
             segments (list[AudioEventSegment]): 発話検出器が返した音響イベント区間
@@ -223,6 +225,17 @@ class AudioPreprocessing:
                 apply_end_sec = duration_sec
             else:
                 apply_end_sec = (speech_end_sec + speech_groups[group_index + 1][0]) / 2.0
+
+            # 発話の前後に歌唱や音楽があれば、その境界までに適用範囲を縮めて原音を残す
+            ## 発話に重なるイベントでも、発話自体の音量調整を維持するため発話の内側までは縮めない
+            for blocking_start_sec, blocking_end_sec in blocking_ranges:
+                # 発話より前のイベントの終端で、適用開始を区切る
+                if blocking_start_sec < speech_start_sec:
+                    apply_start_sec = max(apply_start_sec, min(blocking_end_sec, speech_start_sec))
+                # 発話より後のイベントの始端で、適用終了を区切る
+                if blocking_end_sec > speech_end_sec:
+                    apply_end_sec = min(apply_end_sec, max(blocking_start_sec, speech_end_sec))
+
             continuous_speech_ranges.append(
                 ContinuousSpeechRange(
                     speech_start_sec=speech_start_sec,
