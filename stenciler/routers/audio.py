@@ -235,8 +235,10 @@ async def ClusterAPI(
         waveform, sample_rate = _ReadUploadedAudio(audio)
         decision_audio = AudioIO.resample_for_model(waveform, sample_rate)
 
-        regions_by_speaker = SpeakerAssignment.propose_regions(decision_audio, region_payloads, event_payloads)
-        return ClusterResponse(regions_by_speaker=regions_by_speaker)
+        proposal = SpeakerAssignment.propose_regions(decision_audio, region_payloads, event_payloads)
+        return ClusterResponse(
+            regions_by_speaker=proposal.regions_by_speaker, unassigned_counts=proposal.unassigned_counts
+        )
     except HTTPException:
         raise
     except ValidationError as ex:

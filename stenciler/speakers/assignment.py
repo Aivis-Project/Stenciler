@@ -95,6 +95,17 @@ class SegmentAssignment:
 
 
 @dataclass(frozen=True)
+class SpeakerProposal:
+    """
+    自動提案の結果一式 (話者ごとの提案区間と、提案しなかった区間の理由ごとの件数)。
+    """
+
+    regions_by_speaker: dict[str, list[RegionPayload]]
+    # 提案しなかった発話区間 (断片を含む) の理由ごとの件数。理由は AssignmentReason に 'competitor' (未登録の話者の塊に入った) を加えたもの
+    unassigned_counts: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class AssignmentResult:
     """
     話者割当の結果一式。
@@ -214,7 +225,7 @@ class SpeakerAssignment:
         audio_event_segments: list[AudioEventSegment],
         similarity_floor: float = ASSIGN_SIMILARITY_FLOOR,
         competitor_seed_count: int = 0,
-    ) -> dict[str, list[RegionPayload]]:
+    ) -> SpeakerProposal:
         """
         話者ごとの自動選択範囲を提案する。
 
@@ -230,7 +241,7 @@ class SpeakerAssignment:
             competitor_seed_count (int): 手動アンカーのない話者の代わりに置く競合種の数 (0 なら置かない)
 
         Returns:
-            dict[str, list[RegionPayload]]: 話者 ID ごとの提案区間
+            SpeakerProposal: 話者 ID ごとの提案区間と、提案しなかった区間の理由ごとの件数
 
         Raises:
             ValueError: 有効なアンカー (終了時刻が開始時刻より後の選択範囲) が1件もない場合
@@ -255,7 +266,7 @@ class SpeakerAssignment:
         ]
         if len(valid_segments) == 0:
             logging.info('Cluster skipped. No valid speech segments.')
-            return regions_by_speaker
+            return SpeakerProposal(regions_by_speaker=regions_by_speaker)
 
         # 発話以外のイベントは、隣接リージョンの結合を打ち切る根拠として使う (原音の上では別の場面だから)
         blocking_ranges: list[tuple[float, float]] = [
@@ -279,8 +290,12 @@ class SpeakerAssignment:
         )
 
         assigned_count = 0
-        rejected_count = 0
+        unassigned_counts: dict[str, int] = {}
         split_segment_count = 0
+
+        def count_unassigned(reason: str) -> None:
+            unassigned_counts[reason] = unassigned_counts.get(reason, 0) + 1
+
         for assignment, segment in zip(result.assignments, valid_segments, strict=True):
             # 無音を挟まない話者交代は、区間単位の投票では見えないので谷ベースの分割で先に確かめる
             # 分割元の区間が擬似アンカーになっていると断片の投票が自己追認するので、元区間の index を除外して投票する
@@ -296,15 +311,20 @@ class SpeakerAssignment:
                     fragment_margin,
                     fragment_similarity,
                 ) in fragments:
-                    if (
-                        fragment_speaker_id is None
-                        or fragment_speaker_id in result.competitor_speaker_ids
-                        or fragment_margin < ASSIGN_MARGIN_THRESHOLD
-                        or fragment_similarity < similarity_floor
-                    ):
+                    if fragment_speaker_id is None:
+                        fragment_reason: str | None = 'no_anchor'
+                    elif fragment_speaker_id in result.competitor_speaker_ids:
+                        fragment_reason = 'competitor'
+                    elif fragment_margin < ASSIGN_MARGIN_THRESHOLD:
+                        fragment_reason = 'low_margin'
+                    elif fragment_similarity < similarity_floor:
+                        fragment_reason = 'below_floor'
+                    else:
+                        fragment_reason = None
+                    if fragment_reason is not None or fragment_speaker_id is None:
                         # 話者を特定できなかった断片、票が拮抗した断片、どの話者にも似ていない断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
                         blocking_ranges.append((fragment_start_sec, fragment_end_sec))
-                        rejected_count += 1
+                        count_unassigned(fragment_reason or 'no_anchor')
                         continue
                     regions_by_speaker[fragment_speaker_id].append(
                         RegionPayload(
@@ -322,7 +342,7 @@ class SpeakerAssignment:
                 # 「その他 (ガヤ)」トラックは人間が聞いて判別不能と判断した音声の置き場であり、
                 # 照合ノイズやアンカー不足という機械側の都合で判定できなかった区間を流し込むと、トラックの意味を汚染する
                 blocking_ranges.append((segment.start_sec, segment.end_sec))
-                rejected_count += 1
+                count_unassigned('competitor' if assignment.speaker_id is not None else assignment.reason)
                 continue
             regions_by_speaker[assignment.speaker_id].append(
                 RegionPayload(
@@ -340,10 +360,10 @@ class SpeakerAssignment:
             f'Cluster completed. speakers: {len(merged_regions_by_speaker)}, '
             f'pseudo_anchors: {sum(len(v) for v in result.pseudo_anchor_indices.values())}, '
             f'competitor_seeds: {len(result.competitor_seed_indices)}, '
-            f'assigned_segments: {assigned_count}, rejected_segments: {rejected_count}, '
+            f'assigned_segments: {assigned_count}, unassigned: {unassigned_counts}, '
             f'split_segments: {split_segment_count}, merged_regions: {merged_count}'
         )
-        return merged_regions_by_speaker
+        return SpeakerProposal(regions_by_speaker=merged_regions_by_speaker, unassigned_counts=unassigned_counts)
 
     @staticmethod
     def assign(

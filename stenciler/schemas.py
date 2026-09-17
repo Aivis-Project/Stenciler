@@ -50,3 +50,9 @@ class ClusterResponse(BaseModel):
         dict[str, list[RegionPayload]],
         Field(description='話者 ID ごとの自動提案区間'),
     ]
+    # 提案しなかった発話区間 (断片を含む) の理由ごとの件数
+    ## low_margin: 票が拮抗した / below_floor: どの話者のアンカーにも似ていない / competitor: 未登録の話者の塊に入った / no_anchor: 投票の相手がいなかった
+    unassigned_counts: Annotated[
+        dict[str, int],
+        Field(description='提案しなかった区間の理由ごとの件数 (low_margin / below_floor / competitor / no_anchor)'),
+    ] = {}
