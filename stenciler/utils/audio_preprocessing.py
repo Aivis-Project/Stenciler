@@ -42,6 +42,10 @@ class AudioPreprocessing:
     # 連続発話区間を区切る無音の長さ (秒)
     ## これ以上の無音があれば場面が変わったと見なし、ゲインを測り直す
     CONTINUOUS_SPEECH_MAX_GAP_SECONDS = 1.0
+
+    # ゲインの切り替え位置を探すときに音量を測る窓の長さ (秒)
+    # 隣り合う範囲の間で最も静かな窓の位置に切り替えを置き、倍率の変化を耳に付かせない
+    GAIN_SWITCH_WINDOW_SECONDS = 0.010
     # 検出された無音 (発話や音響イベントの間) が以下以上なら短縮対象にする
     ## 設計意図: 2.5秒以上の無音は冗長で、エディタ上で再生やシークを繰り返す際の作業負荷が高いため短縮する
     LONG_SILENCE_THRESHOLD_SECONDS = 2.5
@@ -133,8 +137,9 @@ class AudioPreprocessing:
         連続発話区間ごとにラウドネスを測り直し、区間単位のゲインへ揃える。
 
         長尺音声全体に一律のゲインを掛けると、局所的に大きな声があるファイルで小さな発話が十分に持ち上がらない。
-        区間の前後に残した無音は隣の区間と中央で分け合い、ゲインの切り替わりが耳に付きにくいようにする。
+        ゲインの切り替えは隣の区間との間で最も静かな位置に置き、倍率の変化が耳に付きにくいようにする。
         発話の外にある歌唱や音楽は適用範囲から外し、隣の発話のゲインやピーク調整で音量が変わることを防ぐ。
+        歌唱や音楽との切り替え位置も、その間で最も静かな位置に置く。
 
         Args:
             audio (NDArray[np.float32]): 全体のゲインを掛ける前の mono 音声
@@ -145,8 +150,7 @@ class AudioPreprocessing:
             NDArray[np.float32]: 区間ごとにラウドネスを揃えた音声
         """
 
-        duration_sec = len(audio) / sample_rate
-        speech_ranges = AudioPreprocessing.build_continuous_speech_ranges(segments, duration_sec)
+        speech_ranges = AudioPreprocessing.build_continuous_speech_ranges(segments, audio, sample_rate)
 
         # 発話が1つも検出されなかった音源では、区切りの根拠がないため全体を1つの音声として揃える
         if len(speech_ranges) == 0:
@@ -174,23 +178,26 @@ class AudioPreprocessing:
     @staticmethod
     def build_continuous_speech_ranges(
         segments: list[AudioEventSegment],
-        duration_sec: float,
+        audio: NDArray[np.float32],
+        sample_rate: int,
     ) -> list[ContinuousSpeechRange]:
         """
         音響イベント区間から、ゲインを1つに揃える連続発話区間を組み立てる。
 
         1秒以上の無音があれば区間を切る。無音が1秒未満でも、その間に歌唱や音楽があれば別の場面なので切る。
-        区間の前後の無音は隣の区間と中央で分け合い、歌唱や音楽に達したらそこでゲインの適用範囲を止める。
-        発話に重なる BGM は発話と分けてゲインを掛けられないため、発話の範囲を優先する。
+        ゲインの切り替え位置は、隣の区間 (発話同士、または発話と歌唱・音楽) の間で最も静かな位置に置く。
+        歌唱や音楽の内側にはゲインを掛けず、発話に重なる BGM は発話と分けてゲインを掛けられないため発話の範囲を優先する。
 
         Args:
             segments (list[AudioEventSegment]): 発話検出器が返した音響イベント区間
-            duration_sec (float): 音声全体の長さ (秒)
+            audio (NDArray[np.float32]): ゲインを掛ける前の mono 音声 (切り替え位置の探索に使う)
+            sample_rate (int): サンプリング周波数
 
         Returns:
             list[ContinuousSpeechRange]: 時系列順の連続発話区間
         """
 
+        duration_sec = len(audio) / sample_rate
         speech_ranges = AudioPreprocessing._merge_ranges(
             [(segment.start_sec, segment.end_sec) for segment in segments if segment.event == 'speech']
         )
@@ -214,27 +221,39 @@ class AudioPreprocessing:
                     continue
             speech_groups.append((start_sec, end_sec))
 
+        # 切り替え位置の探索に使う窓ごとの音量 (dBFS) を先に求めておく
+        window_rms_db = AudioPreprocessing._compute_window_rms_db(audio, sample_rate)
+
         continuous_speech_ranges: list[ContinuousSpeechRange] = []
         for group_index, (speech_start_sec, speech_end_sec) in enumerate(speech_groups):
-            # 先頭と末尾は音声の端まで、間は隣のまとまりとの中央までを自分の担当範囲にする
-            if group_index == 0:
-                apply_start_sec = 0.0
-            else:
-                apply_start_sec = (speech_groups[group_index - 1][1] + speech_start_sec) / 2.0
-            if group_index == len(speech_groups) - 1:
-                apply_end_sec = duration_sec
-            else:
-                apply_end_sec = (speech_end_sec + speech_groups[group_index + 1][0]) / 2.0
+            # 切り替え位置を探す範囲は、隣のまとまりの発話まで (先頭と末尾は音声の端まで)
+            search_start_sec = 0.0 if group_index == 0 else speech_groups[group_index - 1][1]
+            search_end_sec = (
+                duration_sec if group_index == len(speech_groups) - 1 else speech_groups[group_index + 1][0]
+            )
 
-            # 発話の前後に歌唱や音楽があれば、その境界までに適用範囲を縮めて原音を残す
+            # 発話の前後に歌唱や音楽があれば、探す範囲をその境界までに縮めて原音を残す
             ## 発話に重なるイベントでも、発話自体の音量調整を維持するため発話の内側までは縮めない
             for blocking_start_sec, blocking_end_sec in blocking_ranges:
-                # 発話より前のイベントの終端で、適用開始を区切る
+                # 発話より前のイベントの終端で、探す範囲の始まりを区切る
                 if blocking_start_sec < speech_start_sec:
-                    apply_start_sec = max(apply_start_sec, min(blocking_end_sec, speech_start_sec))
-                # 発話より後のイベントの始端で、適用終了を区切る
+                    search_start_sec = max(search_start_sec, min(blocking_end_sec, speech_start_sec))
+                # 発話より後のイベントの始端で、探す範囲の終わりを区切る
                 if blocking_end_sec > speech_end_sec:
-                    apply_end_sec = min(apply_end_sec, max(blocking_start_sec, speech_end_sec))
+                    search_end_sec = min(search_end_sec, max(blocking_start_sec, speech_end_sec))
+
+            # 隣のまとまりも同じ範囲を同じ手順で探すので、発話同士の切り替え位置は両側で一致する
+            apply_start_sec = AudioPreprocessing._find_quietest_position(
+                window_rms_db, search_start_sec, speech_start_sec, duration_sec
+            )
+            apply_end_sec = AudioPreprocessing._find_quietest_position(
+                window_rms_db, speech_end_sec, search_end_sec, duration_sec
+            )
+            # 手前や後ろに他の範囲がなければ、音声の端まで自分の担当範囲にする
+            if search_start_sec <= 0.0:
+                apply_start_sec = 0.0
+            if search_end_sec >= duration_sec:
+                apply_end_sec = duration_sec
 
             continuous_speech_ranges.append(
                 ContinuousSpeechRange(
@@ -245,6 +264,75 @@ class AudioPreprocessing:
                 )
             )
         return continuous_speech_ranges
+
+    @staticmethod
+    def _compute_window_rms_db(audio: NDArray[np.float32], sample_rate: int) -> NDArray[np.float64]:
+        """
+        GAIN_SWITCH_WINDOW_SECONDS ごとの RMS を dBFS で求める。
+
+        Args:
+            audio (NDArray[np.float32]): mono 音声
+            sample_rate (int): サンプリング周波数
+
+        Returns:
+            NDArray[np.float64]: 窓ごとの RMS (dBFS)。窓が1つも取れない音声では空配列
+        """
+
+        window_samples = max(1, round(sample_rate * AudioPreprocessing.GAIN_SWITCH_WINDOW_SECONDS))
+        window_count = len(audio) // window_samples
+        if window_count == 0:
+            return np.zeros(0, dtype=np.float64)
+        windowed_audio = audio[: window_count * window_samples].reshape(window_count, window_samples)
+        # 無音の窓で log が発散しないよう微小値を足す
+        return 20.0 * np.log10(np.sqrt(np.mean(windowed_audio.astype(np.float64) ** 2, axis=1)) + 1e-9)
+
+    @staticmethod
+    def _find_quietest_position(
+        window_rms_db: NDArray[np.float64],
+        range_start_sec: float,
+        range_end_sec: float,
+        duration_sec: float,
+    ) -> float:
+        """
+        指定した範囲の中で最も静かな位置 (秒) を返す。
+
+        最も静かな音量が同じ窓が続く場合 (デジタル無音など) は、その最も長い並びの中央を選ぶ。
+        範囲が窓1つ分に満たない場合は範囲の中央を返す。
+
+        Args:
+            window_rms_db (NDArray[np.float64]): 窓ごとの RMS (dBFS)
+            range_start_sec (float): 探す範囲の開始秒
+            range_end_sec (float): 探す範囲の終了秒
+            duration_sec (float): 音声全体の長さ (秒)
+
+        Returns:
+            float: 最も静かな位置 (秒)
+        """
+
+        window_seconds = AudioPreprocessing.GAIN_SWITCH_WINDOW_SECONDS
+        range_start_sec = max(0.0, range_start_sec)
+        range_end_sec = min(duration_sec, range_end_sec)
+        start_window = int(np.ceil(range_start_sec / window_seconds))
+        end_window = min(len(window_rms_db), int(range_end_sec / window_seconds))
+        if end_window <= start_window:
+            return (range_start_sec + range_end_sec) / 2.0
+
+        # 最小値との差が 1dB 以内の窓を「最も静か」とみなし、その最も長い並びの中央を切り替え位置にする
+        range_rms_db = window_rms_db[start_window:end_window]
+        is_quietest = range_rms_db <= float(np.min(range_rms_db)) + 1.0
+        best_run_start = 0
+        best_run_length = 0
+        run_start = 0
+        for offset in range(len(is_quietest) + 1):
+            if offset < len(is_quietest) and bool(is_quietest[offset]) is True:
+                continue
+            run_length = offset - run_start
+            if run_length > best_run_length:
+                best_run_start = run_start
+                best_run_length = run_length
+            run_start = offset + 1
+        center_window = start_window + best_run_start + best_run_length / 2.0
+        return float(center_window * window_seconds)
 
     @staticmethod
     def trim_long_silences(
