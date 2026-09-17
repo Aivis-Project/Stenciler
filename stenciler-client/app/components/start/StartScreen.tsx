@@ -126,9 +126,9 @@ export default function StartScreen() {
                         <Icon icon="solar:soundwave-bold" width={42} className="shrink-0 text-app-primary" />
                         <h1 className="text-3xl font-bold leading-none">Stenciler</h1>
                     </div>
-                    <p className="mt-4 max-w-3xl text-sm leading-6 text-app-light">
+                    <p className="mt-4 max-w-4xl text-sm leading-6 text-app-light">
                         編集する音声ファイルと、既存プロジェクトファイルまたは新規プロジェクトを選択します。<br/>
-                        音量を揃えたり長い無音を短くしたりする場合は、先に音声ファイルの前処理を行ってください。
+                        音量を揃えたり長い無音を短くして切り出しやすくするために、事前に音声ファイルの前処理を行うことをおすすめします。
                     </p>
                 </div>
 
@@ -138,7 +138,8 @@ export default function StartScreen() {
                             <Icon icon="solar:magic-stick-3-bold" width={30} className="text-app-primary" />
                             <h2 className="mt-3 font-bold">音声を聞きやすく整える</h2>
                             <p className="mt-3 max-w-md text-sm leading-6 text-app-light">
-                                音量を揃え、長い無音を短くした FLAC を作成します。編集を始める前に、まず前処理を通すことをおすすめします。
+                                音量を揃え、長い無音を短くした FLAC を作成します。<br/>
+                                編集を始める前に、まず前処理を通すことをおすすめします。
                             </p>
                             <Button
                                 className="mt-5 w-full justify-center"

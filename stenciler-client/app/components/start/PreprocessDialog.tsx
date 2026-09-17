@@ -134,8 +134,8 @@ export default function PreprocessDialog() {
                         </div>
                     </button>
                     <p className="text-sm leading-7 text-app-light">
-                        発話と歌唱・音楽を検出し、ひとまとまりの発話ごとに音量を揃えた FLAC を出力します。<br/>
-                        2.5秒以上の無音は中間からのみ削って2.0秒に短縮します (左右の余韻は必ず残します)。
+                        発話と歌唱・音楽を検出し、ひとまとまりの発話ごとに音量を揃えた FLAC ファイルを出力します。<br/>
+                        2.5 秒以上の無音は、前後の余韻やブレスを損なわないように間を詰め、2.0 秒に短縮されます。
                     </p>
                 </ModalBody>
                 <ModalFooter>
