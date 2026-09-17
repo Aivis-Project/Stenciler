@@ -23,11 +23,11 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from stenciler.audio.detection import AudioEventDetection
+from stenciler.audio.io import AudioIO
 from stenciler.schemas import AudioEventSegment, RegionPayload
-from stenciler.utils.audio_io import AudioIO
-from stenciler.utils.boundaries import SpeechBoundaries
-from stenciler.utils.clustering import AnchorPool, SpeakerAssignment
-from stenciler.utils.detection import AudioEventDetection
+from stenciler.speakers.assignment import AnchorPool, SpeakerAssignment
+from stenciler.speakers.boundaries import SpeechBoundaries
 
 
 class GoldProject:

@@ -235,7 +235,7 @@ class SpeakerAssignment:
         """
 
         # 循環 import を避けるため、谷ベースの分割は関数内で読み込む (boundaries は本モジュールの投票を使う)
-        from stenciler.utils.boundaries import SpeechBoundaries
+        from stenciler.speakers.boundaries import SpeechBoundaries
 
         manual_anchors = SpeakerAssignment.build_manual_anchors(decision_audio, anchor_regions)
         if len(manual_anchors) == 0:

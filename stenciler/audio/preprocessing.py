@@ -7,8 +7,8 @@ import numpy as np
 import torch
 from numpy.typing import NDArray
 
+from stenciler.audio.loudness import AudioToolsLoudness
 from stenciler.schemas import AudioEventSegment
-from stenciler.utils.audiotools_loudness import AudioToolsLoudness
 
 
 @dataclass(frozen=True)

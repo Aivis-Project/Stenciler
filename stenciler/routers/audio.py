@@ -11,11 +11,11 @@ from numpy.typing import NDArray
 from pydantic import ValidationError
 
 from stenciler import logging
+from stenciler.audio.detection import AudioEventDetection
+from stenciler.audio.io import AudioIO
+from stenciler.audio.preprocessing import AudioPreprocessing
 from stenciler.schemas import AudioEventSegment, ClusterResponse, RegionPayload
-from stenciler.utils.audio_io import AudioIO
-from stenciler.utils.audio_preprocessing import AudioPreprocessing
-from stenciler.utils.clustering import SpeakerAssignment
-from stenciler.utils.detection import AudioEventDetection
+from stenciler.speakers.assignment import SpeakerAssignment
 
 
 router = APIRouter(

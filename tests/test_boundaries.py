@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from stenciler.utils import boundaries
-from stenciler.utils.boundaries import SpeechBoundaries
-from stenciler.utils.clustering import CLUSTERING_SAMPLE_RATE_HZ, AnchorPool, SpeakerAssignment
+from stenciler.speakers import boundaries
+from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, AnchorPool, SpeakerAssignment
+from stenciler.speakers.boundaries import SpeechBoundaries
 from tests.conftest import unit
 
 

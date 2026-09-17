@@ -11,9 +11,9 @@ from huggingface_hub import snapshot_download
 from numpy.typing import NDArray
 
 from stenciler import logging
+from stenciler.audio.io import AudioIO
+from stenciler.audio.preprocessing import AudioPreprocessing
 from stenciler.schemas import AudioEventSegment, AudioEventType
-from stenciler.utils.audio_io import AudioIO
-from stenciler.utils.audio_preprocessing import AudioPreprocessing
 
 
 # 検出器が推論するフレームの間隔 (秒)

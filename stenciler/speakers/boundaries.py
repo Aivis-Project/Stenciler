@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 
 
 if TYPE_CHECKING:
-    from stenciler.utils.clustering import AnchorPool
+    from stenciler.speakers.assignment import AnchorPool
 
 
 # 音量の谷を探すときの窓の長さ (秒)。検出器のフレーム間隔と同じ 10ms
@@ -56,7 +56,7 @@ class SpeechBoundaries:
             list[float]: 谷の時刻 (深い順に最大 VALLEY_MAX_CANDIDATES 件、その後時系列順)
         """
 
-        from stenciler.utils.clustering import CLUSTERING_SAMPLE_RATE_HZ
+        from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ
 
         window_samples = max(1, round(CLUSTERING_SAMPLE_RATE_HZ * VALLEY_WINDOW_SECONDS))
         start_index = max(0, round(start_sec * CLUSTERING_SAMPLE_RATE_HZ))
@@ -119,7 +119,7 @@ class SpeechBoundaries:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
         """
 
-        from stenciler.utils.clustering import SpeakerAssignment
+        from stenciler.speakers.assignment import SpeakerAssignment
 
         valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
         if len(valleys) == 0:

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from stenciler.utils.clustering import CLUSTERING_SAMPLE_RATE_HZ
+from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ
 
 
 def unit(vector: NDArray[np.float64]) -> NDArray[np.float32]:

@@ -10,7 +10,7 @@ import pytest
 from numpy.typing import NDArray
 
 from stenciler.schemas import RegionPayload
-from stenciler.utils.clustering import COMPETITOR_SPEAKER_PREFIX, SpeakerAssignment
+from stenciler.speakers.assignment import COMPETITOR_SPEAKER_PREFIX, SpeakerAssignment
 from tests.conftest import unit
 
 
@@ -171,8 +171,6 @@ class TestMergeAdjacentRegions:
         ]
 
     def test_does_not_merge_across_blocking_range_or_other_speaker(self) -> None:
-        from stenciler.schemas import RegionPayload
-
         regions = {
             'a': [
                 RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.0),
