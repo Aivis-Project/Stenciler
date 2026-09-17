@@ -32,7 +32,7 @@ export const SPEAKER_COLOR_PRESETS = ['#41A2EC', '#F5A623', '#FBEEEA', '#48C78E'
  * 検出器の設定や後処理 (短い歌唱・音楽の除外、発話の先頭と終端の伸長など) を変えたら 1 つ増やす。
  * プロジェクト JSON に保存された検出結果はこの版と一致するときだけ再利用し、違えば検出を再実行して新しい規則の結果へ置き換える
  */
-export const AUDIO_EVENT_DETECTION_VERSION = 2;
+export const AUDIO_EVENT_DETECTION_VERSION = 3;
 
 /** トラック左側の固定ヘッダー (話者名・ソロ・自動検出) の幅 */
 export const TRACK_HEADER_WIDTH = 188;
