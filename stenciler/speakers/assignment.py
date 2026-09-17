@@ -244,10 +244,12 @@ class SpeakerAssignment:
         regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in manual_anchors}
 
         # 話者を割り当てる対象は発話区間だけで、歌唱や音楽の区間は提案しない
+        # 保存済みの検出結果と音声が食い違って音声の外にある区間は、ゼロ詰めだけの埋め込みになるので対象にせず、末尾にかかる区間は音声長で切る
+        audio_seconds = len(decision_audio) / CLUSTERING_SAMPLE_RATE_HZ
         valid_segments = [
-            segment
+            segment.model_copy(update={'end_sec': min(segment.end_sec, audio_seconds)})
             for segment in audio_event_segments
-            if segment.event == 'speech' and segment.end_sec > segment.start_sec
+            if segment.event == 'speech' and segment.end_sec > segment.start_sec and segment.start_sec < audio_seconds
         ]
         if len(valid_segments) == 0:
             logging.info('Cluster skipped. No valid speech segments.')
@@ -374,10 +376,13 @@ class SpeakerAssignment:
             if competitor_seed_count > 0
             else []
         )
-        seed_pseudo: dict[str, list[int]] = {
-            f'{COMPETITOR_SPEAKER_PREFIX}{order}': [segment_index]
-            for order, segment_index in enumerate(competitor_seeds)
-        }
+        # 競合種の ID は手動アンカーの話者 ID と同じ名前空間で投票に参加するので、実在の ID と一致しない名前になるまで接尾辞を足す
+        seed_pseudo: dict[str, list[int]] = {}
+        for order, segment_index in enumerate(competitor_seeds):
+            competitor_id = f'{COMPETITOR_SPEAKER_PREFIX}{order}'
+            while competitor_id in manual_anchors:
+                competitor_id += '_'
+            seed_pseudo[competitor_id] = [segment_index]
         competitor_speaker_ids = frozenset(seed_pseudo)
         fixed_segment_indices = frozenset(competitor_seeds)
 

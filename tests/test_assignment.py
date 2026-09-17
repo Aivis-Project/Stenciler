@@ -95,6 +95,21 @@ class TestAssign:
         assert result.assignments[0].reason == 'assigned'
         assert result.assignments[0].speaker_id in result.competitor_speaker_ids
 
+    def test_competitor_ids_avoid_exact_collision_with_real_speaker_ids(
+        self, speaker_centers: dict[str, NDArray[np.float32]], sample_around: Sampler
+    ) -> None:
+        # 実在の話者 ID が生成される競合種の ID と完全に一致しても、手動アンカーと競合種が同じキーへ混ざらない
+        real_speaker_id = f'{COMPETITOR_SPEAKER_PREFIX}0'
+        segments = np.concatenate(
+            [sample_around(speaker_centers['a'], 10, 1, 0.2), sample_around(speaker_centers['c'], 10, 3, 0.2)]
+        )
+
+        result = SpeakerAssignment.assign(segments, {real_speaker_id: [speaker_centers['a']]}, competitor_seed_count=1)
+
+        assert real_speaker_id not in result.competitor_speaker_ids
+        assert all(assignment.speaker_id == real_speaker_id for assignment in result.assignments[:10])
+        assert all(assignment.speaker_id in result.competitor_speaker_ids for assignment in result.assignments[10:])
+
     def test_competitor_ids_are_reported_as_a_set_not_a_prefix(
         self, speaker_centers: dict[str, NDArray[np.float32]], sample_around: Sampler
     ) -> None:
