@@ -4,10 +4,11 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 from numpy.typing import NDArray
-from scipy import signal as scipy_signal
 
 from stenciler.schemas import AudioEventSegment
+from stenciler.utils.audiotools_loudness import AudioToolsLoudness
 
 
 @dataclass(frozen=True)
@@ -22,159 +23,6 @@ class ContinuousSpeechRange:
     # ゲインを適用する範囲 (前後の無音を隣の区間と中央で分けたもの)
     apply_start_sec: float
     apply_end_sec: float
-
-
-class AudioToolsLoudness:
-    """
-    Irodori-TTS の AudioToolsLoudness (AudioTools 0.7.2) と同じ測定とゲインを、numpy で行う。
-
-    正本は Irodori-TTS 側にあり、ここの係数・ゲート・ピーク処理はその実装を移植したもので、pyloudnorm の Meter ではない。
-    """
-
-    # 積分ラウドネスの下限 (LUFS)
-    MIN_LOUDNESS = -70.0
-    # LUFS 差を線形ゲインへ直す係数。10 ** (db / 20) と同じ
-    GAIN_FACTOR = math.log(10.0) / 20.0
-
-    @staticmethod
-    def _filter_coefficients(
-        gain_db: float,
-        quality_factor: float,
-        frequency: float,
-        sample_rate: int,
-        filter_type: str,
-    ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-        """
-        AudioTools の K-weighting に使うバイカッド係数を返す。
-
-        Args:
-            gain_db (float): フィルタのゲイン (dB)
-            quality_factor (float): フィルタの Q
-            frequency (float): 中心周波数 (Hz)
-            sample_rate (int): サンプリングレート
-            filter_type (str): `high_shelf` または `high_pass`
-
-        Returns:
-            tuple[NDArray[np.float32], NDArray[np.float32]]: 分母係数と分子係数
-
-        Raises:
-            ValueError: 未対応のフィルタ種別
-        """
-
-        amplitude = 10.0 ** (gain_db / 40.0)
-        angular_frequency = 2.0 * np.pi * (frequency / sample_rate)
-        alpha = np.sin(angular_frequency) / (2.0 * quality_factor)
-        cosine = np.cos(angular_frequency)
-
-        if filter_type == 'high_shelf':
-            square_root_amplitude = np.sqrt(amplitude)
-            numerator = np.array(
-                [
-                    amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cosine + 2.0 * square_root_amplitude * alpha),
-                    -2.0 * amplitude * ((amplitude - 1.0) + (amplitude + 1.0) * cosine),
-                    amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cosine - 2.0 * square_root_amplitude * alpha),
-                ],
-                dtype=np.float64,
-            )
-            denominator = np.array(
-                [
-                    (amplitude + 1.0) - (amplitude - 1.0) * cosine + 2.0 * square_root_amplitude * alpha,
-                    2.0 * ((amplitude - 1.0) - (amplitude + 1.0) * cosine),
-                    (amplitude + 1.0) - (amplitude - 1.0) * cosine - 2.0 * square_root_amplitude * alpha,
-                ],
-                dtype=np.float64,
-            )
-        elif filter_type == 'high_pass':
-            numerator = np.array(
-                [
-                    (1.0 + cosine) / 2.0,
-                    -(1.0 + cosine),
-                    (1.0 + cosine) / 2.0,
-                ],
-                dtype=np.float64,
-            )
-            denominator = np.array(
-                [1.0 + alpha, -2.0 * cosine, 1.0 - alpha],
-                dtype=np.float64,
-            )
-        else:
-            raise ValueError(f'Unsupported AudioTools filter type: {filter_type}')
-
-        numerator /= denominator[0]
-        denominator /= denominator[0]
-        return denominator.astype(np.float32), numerator.astype(np.float32)
-
-    @classmethod
-    def measure(cls, audio: NDArray[np.float32], sample_rate: int) -> float:
-        """
-        AudioTools 0.7.2 と同じゲート付き積分ラウドネスを測定する。
-
-        Args:
-            audio (NDArray[np.float32]): 1次元の mono 音声
-            sample_rate (int): サンプリング周波数
-
-        Returns:
-            float: 積分ラウドネス (LUFS)。測定不能なら下限値
-
-        Raises:
-            ValueError: 1次元の mono 音声でない場合
-        """
-
-        if audio.ndim != 1:
-            raise ValueError(f'AudioTools loudness expects a mono waveform, got {tuple(audio.shape)}')
-
-        measured_audio = audio.astype(np.float32, copy=True)
-        # AudioTools は 0.5 秒未満を末尾無音で埋めてから 400ms ゲートを掛ける
-        minimum_samples = int(sample_rate * 0.5)
-        if measured_audio.shape[-1] < minimum_samples:
-            measured_audio = np.pad(measured_audio, (0, minimum_samples - measured_audio.shape[-1]))
-
-        for gain_db, quality_factor, frequency, filter_type in (
-            (4.0, 1.0 / np.sqrt(2.0), 1500.0, 'high_shelf'),
-            (0.0, 0.5, 38.0, 'high_pass'),
-        ):
-            denominator, numerator = cls._filter_coefficients(
-                gain_db=gain_db,
-                quality_factor=quality_factor,
-                frequency=frequency,
-                sample_rate=sample_rate,
-                filter_type=filter_type,
-            )
-            measured_audio = np.asarray(
-                scipy_signal.lfilter(numerator, denominator, measured_audio),
-                dtype=np.float32,
-            )
-
-        block_samples = int(0.4 * sample_rate)
-        step_samples = int(block_samples * 0.25)
-        frame_count = math.ceil((max(measured_audio.shape[0], block_samples) - block_samples) / step_samples) + 1
-        target_samples = (frame_count - 1) * step_samples + block_samples
-        padded_audio = np.pad(measured_audio, (0, target_samples - measured_audio.shape[0]))
-        window_view = np.lib.stride_tricks.as_strided(
-            padded_audio,
-            shape=(frame_count, block_samples),
-            strides=(padded_audio.strides[0] * step_samples, padded_audio.strides[0]),
-        )
-        energy = np.square(np.array(window_view, dtype=np.float32, copy=True)).sum(axis=1) / float(block_samples)
-
-        block_loudness = -0.691 + 10.0 * np.log10(energy)
-        absolute_mask = block_loudness > cls.MIN_LOUDNESS
-        if bool(absolute_mask.any()) is False:
-            return cls.MIN_LOUDNESS
-
-        absolute_energy = np.where(absolute_mask, energy, 0.0)
-        absolute_average = absolute_energy.sum() / absolute_mask.sum()
-        relative_threshold = -0.691 + 10.0 * np.log10(absolute_average) - 10.0
-        relative_mask = block_loudness > relative_threshold
-        combined_mask = absolute_mask & relative_mask
-        if bool(combined_mask.any()) is False:
-            return cls.MIN_LOUDNESS
-
-        gated_energy = np.where(combined_mask, energy, 0.0).sum() / combined_mask.sum()
-        loudness = float(-0.691 + 10.0 * np.log10(gated_energy))
-        if math.isfinite(loudness) is False:
-            return cls.MIN_LOUDNESS
-        return max(loudness, cls.MIN_LOUDNESS)
 
 
 class AudioPreprocessing:
@@ -214,7 +62,9 @@ class AudioPreprocessing:
             float: 積分ラウドネス (LUFS)。測定値が定義できない場合は下限値を返す
         """
 
-        return AudioToolsLoudness.measure(audio.astype(np.float32), sample_rate)
+        if bool(np.all(np.isfinite(audio))) is False:
+            raise ValueError('Audio contains non-finite samples.')
+        return float(AudioToolsLoudness.measure(torch.from_numpy(np.array(audio, dtype=np.float32)), sample_rate))
 
     @staticmethod
     def is_measurable_loudness(loudness: float) -> bool:
@@ -235,7 +85,8 @@ class AudioPreprocessing:
         """
         測定済みのラウドネスから、目標ラウドネスへ揃えるゲインを掛ける。
 
-        ピークの調整はここでは行わない。区間ごとに異なるゲインを掛けた後、最後に一度だけ全体を縮めるためである。
+        発話部分から求めたゲインを前後の余韻にも適用する。
+        ピークを適用範囲に収める処理は、呼び出し側で行う。
 
         Args:
             audio (NDArray[np.float32]): mono 音声
@@ -245,8 +96,10 @@ class AudioPreprocessing:
             NDArray[np.float32]: ゲインを掛けた音声
         """
 
-        gain = math.exp((AudioPreprocessing.TARGET_LOUDNESS_LUFS - loudness) * AudioToolsLoudness.GAIN_FACTOR)
-        return (audio * gain).astype(np.float32)
+        gain = torch.exp(
+            (torch.tensor(AudioPreprocessing.TARGET_LOUDNESS_LUFS) - loudness) * AudioToolsLoudness.GAIN_FACTOR
+        )
+        return (torch.from_numpy(np.array(audio, dtype=np.float32)) * gain).numpy()
 
     @staticmethod
     def normalize_loudness(audio: NDArray[np.float32], sample_rate: int) -> NDArray[np.float32]:
@@ -266,7 +119,9 @@ class AudioPreprocessing:
         loudness = AudioPreprocessing.measure_loudness(audio, sample_rate)
         if AudioPreprocessing.is_measurable_loudness(loudness) is False:
             return audio.astype(np.float32)
-        return AudioPreprocessing._scale_peak(AudioPreprocessing.apply_target_loudness(audio, loudness))
+        return AudioToolsLoudness.normalize(
+            torch.from_numpy(np.array(audio, dtype=np.float32)), sample_rate, AudioPreprocessing.TARGET_LOUDNESS_LUFS
+        ).numpy()
 
     @staticmethod
     def normalize_continuous_speech(
@@ -281,7 +136,7 @@ class AudioPreprocessing:
         区間の前後に残した無音は隣の区間と中央で分け合うので、ゲインの切り替わりは必ず最も静かな位置に来る。
 
         Args:
-            audio (NDArray[np.float32]): mono 音声 (呼び出し側でファイル全体のゲインを掛けたもの)
+            audio (NDArray[np.float32]): 全体のゲインを掛ける前の mono 音声
             sample_rate (int): サンプリング周波数
             segments (list[AudioEventSegment]): 発話検出器が返した音響イベント区間
 
@@ -292,32 +147,28 @@ class AudioPreprocessing:
         duration_sec = len(audio) / sample_rate
         speech_ranges = AudioPreprocessing.build_continuous_speech_ranges(segments, duration_sec)
 
-        # 発話が1つも検出されなかった場合は、呼び出し側が掛けた全体のゲインをそのまま採用する
+        # 発話が1つも検出されなかった音源では、区切りの根拠がないため全体を1つの音声として揃える
         if len(speech_ranges) == 0:
-            return AudioPreprocessing._scale_peak(audio)
+            return AudioPreprocessing.normalize_loudness(audio, sample_rate)
 
         normalized_audio = audio.astype(np.float32).copy()
-        normalized_range_count = 0
         for speech_range in speech_ranges:
             speech_start_index = max(0, round(speech_range.speech_start_sec * sample_rate))
             speech_end_index = min(len(audio), round(speech_range.speech_end_sec * sample_rate))
             if speech_end_index <= speech_start_index:
                 continue
 
-            # ゲインは発話部分だけを測って決め、前後に残した余韻へも同じ倍率を掛ける
-            loudness = AudioPreprocessing.measure_loudness(audio[speech_start_index:speech_end_index], sample_rate)
-            if AudioPreprocessing.is_measurable_loudness(loudness) is False:
-                continue
-
             apply_start_index = max(0, round(speech_range.apply_start_sec * sample_rate))
             apply_end_index = min(len(audio), round(speech_range.apply_end_sec * sample_rate))
-            normalized_audio[apply_start_index:apply_end_index] = AudioPreprocessing.apply_target_loudness(
-                audio[apply_start_index:apply_end_index], loudness
-            )
-            normalized_range_count += 1
+            # ゲインは未調整の発話部分だけを測って決め、前後に残した余韻へも同じ倍率を掛ける
+            loudness = AudioPreprocessing.measure_loudness(audio[speech_start_index:speech_end_index], sample_rate)
+            range_audio = audio[apply_start_index:apply_end_index]
+            if AudioPreprocessing.is_measurable_loudness(loudness) is True:
+                range_audio = AudioPreprocessing.apply_target_loudness(range_audio, loudness)
+            # 大きなピークの影響はこの区間に留め、離れた区間の発話の音量を保持する
+            normalized_audio[apply_start_index:apply_end_index] = AudioPreprocessing._scale_peak(range_audio)
 
-        # 区間ごとのゲインで 1.0 を超えた場合も、波形を潰さずに全体を縮めて収める
-        return AudioPreprocessing._scale_peak(normalized_audio)
+        return normalized_audio
 
     @staticmethod
     def build_continuous_speech_ranges(

@@ -73,7 +73,7 @@ class AudioIO:
     @staticmethod
     def encode_flac(audio: NDArray[np.float32], sample_rate: int) -> bytes:
         """
-        mono float32 音声を FLAC にエンコードする。
+        mono float32 音声を 16bit FLAC の最大圧縮でエンコードする。
 
         Args:
             audio (NDArray[np.float32]): mono 音声
@@ -84,5 +84,5 @@ class AudioIO:
         """
 
         output = BytesIO()
-        sf.write(output, audio, sample_rate, format='FLAC')
+        sf.write(output, audio, sample_rate, format='FLAC', subtype='PCM_16', compression_level=1.0)
         return output.getvalue()

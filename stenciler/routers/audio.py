@@ -174,7 +174,7 @@ async def PreprocessAPI(
     try:
         waveform, sample_rate = _ReadUploadedAudio(audio)
 
-        # ファイル全体のラウドネスは、無音の入力を弾く判定と、区間ごとに測れない範囲へ残すゲインの両方に使う
+        # 元の波形のラウドネスで無音の入力を判定する
         file_loudness = AudioPreprocessing.measure_loudness(waveform, sample_rate)
         if AudioPreprocessing.is_measurable_loudness(file_loudness) is False:
             logging.warning('[PreprocessAPI] Audio loudness is below the measurable range. The audio is likely silent.')
@@ -183,10 +183,9 @@ async def PreprocessAPI(
                 detail='音声がほぼ無音のため処理できません。',
             )
 
-        # 検出も区間ごとの測り直しも、ファイル全体を目標ラウドネスへ揃えた波形を起点にする
-        base_audio = AudioPreprocessing.apply_target_loudness(waveform, file_loudness)
-        event_segments = AudioEventDetection.detect_segments(base_audio, sample_rate)
-        normalized_audio = AudioPreprocessing.normalize_continuous_speech(base_audio, sample_rate, event_segments)
+        # 検出器は内部で推論用の音量に揃える。保存する音声は元の波形から区間ごとに調整する
+        event_segments = AudioEventDetection.detect_segments(waveform, sample_rate)
+        normalized_audio = AudioPreprocessing.normalize_continuous_speech(waveform, sample_rate, event_segments)
         trimmed_audio = AudioPreprocessing.trim_long_silences(normalized_audio, sample_rate, event_segments)
         flac_bytes = AudioIO.encode_flac(trimmed_audio, sample_rate)
         output_name = _BuildSafeOutputFilename(audio.filename)
