@@ -44,13 +44,21 @@ const soundTouchRegistrationPromises = new WeakMap<BaseAudioContext, Promise<voi
 
 type PlaybackSession = {
     source: AudioBufferSourceNode;
-    soundTouchNode: SoundTouchWorkletNode;
+    /** 速度変更時だけ経由するピッチ補正ノード。等倍再生では null (source を直接 gain へ繋ぐ) */
+    soundTouchNode: SoundTouchWorkletNode | null;
     gain: GainNode;
     isDisposed: boolean;
 };
 
 /** 現在の再生を構成する Web Audio ノード一式 */
 let activePlaybackSession: PlaybackSession | null = null;
+
+/**
+ * AudioContext ごとに 1 つだけ作って使い回す SoundTouch ノード。
+ * SoundTouch の処理器は process() で常に true を返すため、切断して port を閉じても Context が生きている限り音声スレッドで処理され続ける。
+ * 再生開始のたびに作り直すと、再生中のシーク (矢印キーの長押しやドラッグ中は毎フレーム) で溜まったノードが音声スレッドを圧迫し、約 2000 個で音声の生成が実時間の半分まで落ちる
+ */
+const persistentSoundTouchNodes = new WeakMap<AudioContext, SoundTouchWorkletNode>();
 
 /** 非同期の再生開始要求を時系列で識別する世代番号 */
 let playbackGeneration = 0;
@@ -117,13 +125,39 @@ async function ensureSoundTouchRegistered(context: AudioContext): Promise<SoundT
 
 
 /**
+ * 等倍以外の速度で再生するときだけ SoundTouch を経由する。
+ * 等倍では SoundTouch の内部バッファ (実測で 2000〜4000 フレーム、44.1kHz で 45〜90ms) の分だけ音が再生位置より遅れるため、素通しにする
+ */
+function shouldUseSoundTouch(rate: number): boolean {
+    return Math.abs(rate - 1.0) > 1e-6;
+}
+
+
+/**
  * BufferSource と SoundTouchNode の playbackRate / pitch を揃える。
  * source の rate でテンポを変え、SoundTouch がピッチを元に戻す
  */
-function applyPlaybackRateToNodes(source: AudioBufferSourceNode, soundTouchNode: SoundTouchWorkletNode, rate: number): void {
+function applyPlaybackRateToNodes(source: AudioBufferSourceNode, soundTouchNode: SoundTouchWorkletNode | null, rate: number): void {
     source.playbackRate.value = rate;
-    soundTouchNode.playbackRate.value = rate;
-    soundTouchNode.pitch.value = 1.0;
+    if (soundTouchNode !== null) {
+        soundTouchNode.playbackRate.value = rate;
+        soundTouchNode.pitch.value = 1.0;
+    }
+}
+
+
+/**
+ * Context に対応する SoundTouch ノードを返す (なければ生成して保持する)。
+ * ノードは破棄せず使い回すため、速度変更中にシークすると直前の位置の音が内部バッファの分 (最大 90ms 程度) だけ残って再生される
+ */
+function getPersistentSoundTouchNode(context: AudioContext, SoundTouchNodeClass: SoundTouchNodeConstructor): SoundTouchWorkletNode {
+    const existingNode = persistentSoundTouchNodes.get(context);
+    if (existingNode !== undefined) {
+        return existingNode;
+    }
+    const node = new SoundTouchNodeClass({ context, outputChannelCount: 1 });
+    persistentSoundTouchNodes.set(context, node);
+    return node;
 }
 
 
@@ -279,7 +313,8 @@ export function applySoloAutomation(gain: GainNode, startOffsetSec: number, cont
 
 
 /**
- * 一組の再生ノードを Web Audio グラフから外し、AudioWorklet とのメッセージ経路も閉じる。
+ * 一組の再生ノードを Web Audio グラフから外す。
+ * SoundTouch ノードは Context ごとに使い回すので、このセッションの gain との接続だけを外して本体は残す。
  * AudioBufferSourceNode は再利用できず、停止済みかどうかでも例外を返す実装があるため、各破棄操作は一度だけ試行する
  */
 function disposePlaybackSession(session: PlaybackSession, shouldStopSource: boolean): void {
@@ -298,22 +333,18 @@ function disposePlaybackSession(session: PlaybackSession, shouldStopSource: bool
         }
     }
 
-    // 入出力をすべて外してから port を閉じ、AudioWorklet の処理対象をこのセッション内だけに留める
+    // source を外し、SoundTouch を経由していればこのセッションの gain との接続だけを外す
     try {
         session.source.disconnect();
     } catch {
         // 接続済みかどうかに依存せず、残りのノードも確実に破棄する
     }
-    try {
-        session.soundTouchNode.disconnect();
-    } catch {
-        // 接続済みかどうかに依存せず、残りのノードも確実に破棄する
-    }
-    session.soundTouchNode.port.onmessage = null;
-    try {
-        session.soundTouchNode.port.close();
-    } catch {
-        // すでに閉じた port でも、出力ノードまで切り離してセッションの破棄を完了する
+    if (session.soundTouchNode !== null) {
+        try {
+            session.soundTouchNode.disconnect(session.gain);
+        } catch {
+            // 接続済みかどうかに依存せず、残りのノードも確実に破棄する
+        }
     }
     try {
         session.gain.disconnect();
@@ -378,12 +409,17 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
     if (playbackGeneration !== requestedGeneration) {
         return;
     }
-    const SoundTouchNodeClass = await ensureSoundTouchRegistered(context);
-    if (playbackGeneration !== requestedGeneration) {
-        return;
+    // 等倍再生では SoundTouch を読み込まず、source を直接 gain へ繋ぐ
+    const rate = playbackRate.value;
+    let soundTouchNode: SoundTouchWorkletNode | null = null;
+    if (shouldUseSoundTouch(rate) === true) {
+        const SoundTouchNodeClass = await ensureSoundTouchRegistered(context);
+        if (playbackGeneration !== requestedGeneration) {
+            return;
+        }
+        soundTouchNode = getPersistentSoundTouchNode(context, SoundTouchNodeClass);
     }
     const source = context.createBufferSource();
-    const soundTouchNode = new SoundTouchNodeClass({ context, outputChannelCount: 1 });
     const gain = context.createGain();
     const session: PlaybackSession = {
         source,
@@ -393,9 +429,13 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
     };
     try {
         source.buffer = buffer;
-        applyPlaybackRateToNodes(source, soundTouchNode, playbackRate.value);
-        source.connect(soundTouchNode);
-        soundTouchNode.connect(gain);
+        applyPlaybackRateToNodes(source, soundTouchNode, rate);
+        if (soundTouchNode !== null) {
+            source.connect(soundTouchNode);
+            soundTouchNode.connect(gain);
+        } else {
+            source.connect(gain);
+        }
         gain.connect(context.destination);
         applySoloAutomation(gain, safeOffsetSec, context.currentTime);
         source.onended = () => {
@@ -633,11 +673,19 @@ export function setPlaybackRate(rate: number): void {
 
     playbackRate.value = nextRate;
     if (activePlaybackSession !== null) {
-        applyPlaybackRateToNodes(
-            activePlaybackSession.source,
-            activePlaybackSession.soundTouchNode,
-            nextRate,
-        );
+        // 等倍と等倍以外の間で切り替わるときは SoundTouch の有無が変わるので、再生グラフを組み直す
+        const hasSoundTouch = activePlaybackSession.soundTouchNode !== null;
+        if (hasSoundTouch !== shouldUseSoundTouch(nextRate)) {
+            if (isPlaying.value === true) {
+                void startPlayback(playheadSec.value);
+            }
+        } else {
+            applyPlaybackRateToNodes(
+                activePlaybackSession.source,
+                activePlaybackSession.soundTouchNode,
+                nextRate,
+            );
+        }
     }
     markProjectDirty();
 }
