@@ -1,7 +1,51 @@
 import { vitePlugin as remix } from '@remix-run/dev';
-import { defineConfig } from 'vite';
+import esbuild from 'esbuild';
+import { defineConfig, type Plugin } from 'vite';
 import babel from 'vite-plugin-babel';
 import tsconfigPaths from 'vite-tsconfig-paths';
+
+
+const AUDIO_WORKLET_QUERY = '?audio-worklet';
+
+
+/**
+ * AudioWorklet は import 付きのスクリプトを読めない。
+ * SoundTouch 処理器を1ファイルへ束ね、blob URL として渡す。
+ */
+function audioWorkletPlugin(): Plugin {
+    return {
+        name: 'audio-worklet',
+        enforce: 'pre',
+        async resolveId(source, importer) {
+            if (source.endsWith(AUDIO_WORKLET_QUERY) === false) {
+                return null;
+            }
+            const specifier = source.slice(0, -AUDIO_WORKLET_QUERY.length);
+            const resolved = await this.resolve(specifier, importer, { skipSelf: true });
+            if (resolved === null) {
+                return null;
+            }
+            return `\0${resolved.id}${AUDIO_WORKLET_QUERY}`;
+        },
+        async load(id) {
+            if (id.startsWith('\0') === false || id.endsWith(AUDIO_WORKLET_QUERY) === false) {
+                return null;
+            }
+            const entry = id.slice(1, -AUDIO_WORKLET_QUERY.length);
+            const result = await esbuild.build({
+                entryPoints: [entry],
+                bundle: true,
+                format: 'esm',
+                write: false,
+                platform: 'browser',
+                target: 'es2022',
+                legalComments: 'none',
+            });
+            const code = result.outputFiles[0].text;
+            return `export default URL.createObjectURL(new Blob([${JSON.stringify(code)}], { type: 'application/javascript' }));`;
+        },
+    };
+}
 
 
 export default defineConfig({
@@ -28,6 +72,7 @@ export default defineConfig({
         strictPort: true,
     },
     plugins: [
+        audioWorkletPlugin(),
         remix({
             ssr: false,
             buildDirectory: 'dist',

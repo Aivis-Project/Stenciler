@@ -176,7 +176,10 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
         ));
         // 再生中だけソロ Automation を再スケジュールする (停止中に勝手に再生開始しない)
         if (isPlaying.value === true) {
-            void startPlayback();
+            void startPlayback().catch((error) => {
+                // ソロ切り替え後の再生の組み直しに失敗したことはコンソールへ残す
+                console.error('Failed to start playback:', error);
+            });
         }
     };
 

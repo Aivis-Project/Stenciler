@@ -25,16 +25,11 @@ import { markProjectDirty } from '~/utils/project';
 import { extendActivePttRegions } from '~/utils/regions';
 
 
-/** SoundTouch の AudioWorkletNode (SSR では import せず、再生開始時だけ動的ロードする) */
-type SoundTouchWorkletNode = AudioWorkletNode & {
-    playbackRate: AudioParam;
-    pitch: AudioParam;
-};
+/** 速度変更時にピッチを保つ SoundTouch の AudioWorkletNode */
+type SoundTouchWorkletNode = AudioWorkletNode;
 
-type SoundTouchNodeConstructor = {
-    register(context: BaseAudioContext, processorUrl: string | URL): Promise<void>;
-    new (options: { context: BaseAudioContext; outputChannelCount?: 1 | 2 }): SoundTouchWorkletNode;
-};
+/** `app/worklets/soundtouch-processor.ts` の `PROCESSOR_NAME` と同じ文字列 */
+const SOUNDTOUCH_PROCESSOR_NAME = 'stenciler-soundtouch-processor';
 
 /** SoundTouch AudioWorklet の登録済み AudioContext。各 Context へ1回だけ processor を登録する */
 const soundTouchRegisteredContexts = new WeakSet<BaseAudioContext>();
@@ -55,7 +50,7 @@ let activePlaybackSession: PlaybackSession | null = null;
 
 /**
  * AudioContext ごとに 1 つだけ作って使い回す SoundTouch ノード。
- * SoundTouch の処理器は process() で常に true を返すため、切断して port を閉じても Context が生きている限り音声スレッドで処理され続ける。
+ * 処理器は切断後も process() が true を返すので、Context が生きている限り音声スレッドで動き続ける。
  * 再生開始のたびに作り直すと、再生中のシーク (矢印キーの長押しやドラッグ中は毎フレーム) で溜まったノードが音声スレッドを圧迫し、約 2000 個で音声の生成が実時間の半分まで落ちる
  */
 const persistentSoundTouchNodes = new WeakMap<AudioContext, SoundTouchWorkletNode>();
@@ -63,54 +58,42 @@ const persistentSoundTouchNodes = new WeakMap<AudioContext, SoundTouchWorkletNod
 /** 非同期の再生開始要求を時系列で識別する世代番号 */
 let playbackGeneration = 0;
 
-/** SoundTouch モジュールの動的 import Promise (SSR 評価時に @soundtouchjs を読み込まないため) */
-let soundTouchRuntimePromise: Promise<{
-    SoundTouchNode: SoundTouchNodeConstructor;
-    processorUrl: string;
-}> | null = null;
+/** SoundTouch 処理器の URL。SSR 評価時に Worklet を読み込まないため動的 import する */
+let soundTouchProcessorUrlPromise: Promise<string> | null = null;
 
 
 /**
- * SoundTouch をブラウザ上だけ動的 import する。
- * トップレベル import だと Remix SSR のモジュール評価段階で AudioWorkletNode 未定義エラーになる
+ * SoundTouch 処理器のバンドル URL を返す
  */
-async function loadSoundTouchRuntime(): Promise<{
-    SoundTouchNode: SoundTouchNodeConstructor;
-    processorUrl: string;
-}> {
-    if (soundTouchRuntimePromise === null) {
-        soundTouchRuntimePromise = (async () => {
-            const [soundTouchModule, processorModule] = await Promise.all([
-                import('@soundtouchjs/audio-worklet'),
-                import('@soundtouchjs/audio-worklet/processor?url'),
-            ]);
-            return {
-                SoundTouchNode: soundTouchModule.SoundTouchNode as SoundTouchNodeConstructor,
-                processorUrl: processorModule.default,
-            };
-        })();
+async function loadSoundTouchProcessorUrl(): Promise<string> {
+    if (soundTouchProcessorUrlPromise === null) {
+        soundTouchProcessorUrlPromise = import('~/worklets/soundtouch-processor.ts?audio-worklet').then(
+            (processorModule) => processorModule.default,
+        );
     }
-    return soundTouchRuntimePromise;
+    return soundTouchProcessorUrlPromise;
 }
 
 
 /**
  * SoundTouch の AudioWorklet を AudioContext に登録する
  */
-async function ensureSoundTouchRegistered(context: AudioContext): Promise<SoundTouchNodeConstructor> {
-    const runtime = await loadSoundTouchRuntime();
+async function ensureSoundTouchRegistered(context: AudioContext): Promise<void> {
     if (soundTouchRegisteredContexts.has(context) === true) {
-        return runtime.SoundTouchNode;
+        return;
     }
 
     const existingRegistration = soundTouchRegistrationPromises.get(context);
     if (existingRegistration !== undefined) {
         await existingRegistration;
-        return runtime.SoundTouchNode;
+        return;
     }
 
     // 連続シークで同じ Context へ複数の startPlayback() が到達しても、processor 名を一度だけ登録する
-    const registrationPromise = runtime.SoundTouchNode.register(context, runtime.processorUrl);
+    const registrationPromise = (async () => {
+        const processorUrl = await loadSoundTouchProcessorUrl();
+        await context.audioWorklet.addModule(processorUrl);
+    })();
     soundTouchRegistrationPromises.set(context, registrationPromise);
     try {
         await registrationPromise;
@@ -120,7 +103,6 @@ async function ensureSoundTouchRegistered(context: AudioContext): Promise<SoundT
         throw error;
     }
     soundTouchRegisteredContexts.add(context);
-    return runtime.SoundTouchNode;
 }
 
 
@@ -134,28 +116,49 @@ function shouldUseSoundTouch(rate: number): boolean {
 
 
 /**
- * BufferSource と SoundTouchNode の playbackRate / pitch を揃える。
+ * BufferSource と SoundTouch の playbackRate / pitch を揃える。
  * source の rate でテンポを変え、SoundTouch がピッチを元に戻す
  */
 function applyPlaybackRateToNodes(source: AudioBufferSourceNode, soundTouchNode: SoundTouchWorkletNode | null, rate: number): void {
     source.playbackRate.value = rate;
     if (soundTouchNode !== null) {
-        soundTouchNode.playbackRate.value = rate;
-        soundTouchNode.pitch.value = 1.0;
+        const nodePlaybackRate = soundTouchNode.parameters.get('playbackRate');
+        const nodePitch = soundTouchNode.parameters.get('pitch');
+        // 自前処理器が公開する AudioParam なので、登録直後のノードでは両方存在する
+        if (nodePlaybackRate === undefined || nodePitch === undefined) {
+            throw new Error('ピッチ補正の再生パラメータを取得できませんでした。');
+        }
+        nodePlaybackRate.value = rate;
+        nodePitch.value = 1.0;
     }
 }
 
 
 /**
- * Context に対応する SoundTouch ノードを返す (なければ生成して保持する)。
- * ノードは破棄せず使い回すため、速度変更中にシークすると直前の位置の音が内部バッファの分 (最大 90ms 程度) だけ残って再生される
+ * 永続 SoundTouch ノードの内部バッファと処理状態を捨てる。
+ * 再接続前に呼び、新しい再生位置の音だけが出力される状態にする
  */
-function getPersistentSoundTouchNode(context: AudioContext, SoundTouchNodeClass: SoundTouchNodeConstructor): SoundTouchWorkletNode {
+function resetPersistentSoundTouchNode(node: SoundTouchWorkletNode): void {
+    node.port.postMessage({ type: 'reset' });
+}
+
+
+/**
+ * Context に対応する SoundTouch ノードを返す (なければ生成して保持する)。
+ * ノードは破棄せず使い回す。再利用時は内部バッファを捨ててから返し、新しい再生位置の音だけが出力される
+ */
+function getPersistentSoundTouchNode(context: AudioContext): SoundTouchWorkletNode {
     const existingNode = persistentSoundTouchNodes.get(context);
+    // 使い回すノードは再接続前に内部バッファを捨て、新しい位置の音だけを出す
     if (existingNode !== undefined) {
+        resetPersistentSoundTouchNode(existingNode);
         return existingNode;
     }
-    const node = new SoundTouchNodeClass({ context, outputChannelCount: 1 });
+    const node = new AudioWorkletNode(context, SOUNDTOUCH_PROCESSOR_NAME, {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+    });
     persistentSoundTouchNodes.set(context, node);
     return node;
 }
@@ -276,9 +279,6 @@ export function isMaskedSecond(second: number): boolean {
 /**
  * GainNode に対して、ソロ区間を 1、それ以外を 0 にする自動化スケジュールを書き込む。
  * Web Audio のスケジュールは事前に決め打つ必要があるため、再生開始時に丸ごと予約する
- *
- * 設計修正: ソロ ON だがマスクが空のときも、以前は「ソロなし扱い」で全区間が鳴っていた。
- * 正しくは「全区間 mute」(対象話者に選択範囲がないなら聞く区間が存在しない)
  */
 export function applySoloAutomation(gain: GainNode, startOffsetSec: number, contextStartTime: number): void {
     const masks = activeMaskRegions.value;
@@ -410,14 +410,19 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
         return;
     }
     // 等倍再生では SoundTouch を読み込まず、source を直接 gain へ繋ぐ
-    const rate = playbackRate.value;
+    let rate = playbackRate.value;
     let soundTouchNode: SoundTouchWorkletNode | null = null;
     if (shouldUseSoundTouch(rate) === true) {
-        const SoundTouchNodeClass = await ensureSoundTouchRegistered(context);
+        await ensureSoundTouchRegistered(context);
         if (playbackGeneration !== requestedGeneration) {
             return;
         }
-        soundTouchNode = getPersistentSoundTouchNode(context, SoundTouchNodeClass);
+        // 登録待ちのあいだに速度が変わっていることがあるので、最新の値で経由の要否を決め直す
+        rate = playbackRate.value;
+        // 等倍へ戻っていれば SoundTouch を外し、等倍以外なら永続ノードを再利用する
+        if (shouldUseSoundTouch(rate) === true) {
+            soundTouchNode = getPersistentSoundTouchNode(context);
+        }
     }
     const source = context.createBufferSource();
     const gain = context.createGain();
@@ -475,6 +480,15 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
         isPaused.value = true;
         throw error;
     }
+}
+
+
+/**
+ * 再生開始の失敗をコンソールへ記録する。
+ * `seek()` や速度変更は `void startPlayback()` で呼び出すので、失敗はここで受け取る
+ */
+function handlePlaybackStartFailure(error: unknown): void {
+    console.error('Failed to start playback:', error);
 }
 
 
@@ -599,7 +613,7 @@ export function seek(second: number, options?: SeekOptions): void {
         playbackStartSec.value = nextSecond;
     }
     if (isPlaying.value === true) {
-        void startPlayback(nextSecond);
+        void startPlayback(nextSecond).catch(handlePlaybackStartFailure);
     }
     extendActivePttRegions(nextSecond);
     if (options?.shouldFlipPage === true) {
@@ -640,7 +654,7 @@ export function togglePlayStop(): void {
     }
     // 再生開始位置を記録しておき、停止時にここへ戻す
     playbackStartSec.value = playheadSec.value;
-    void startPlayback(playheadSec.value);
+    void startPlayback(playheadSec.value).catch(handlePlaybackStartFailure);
 }
 
 
@@ -677,7 +691,7 @@ export function setPlaybackRate(rate: number): void {
         const hasSoundTouch = activePlaybackSession.soundTouchNode !== null;
         if (hasSoundTouch !== shouldUseSoundTouch(nextRate)) {
             if (isPlaying.value === true) {
-                void startPlayback(playheadSec.value);
+                void startPlayback(playheadSec.value).catch(handlePlaybackStartFailure);
             }
         } else {
             applyPlaybackRateToNodes(

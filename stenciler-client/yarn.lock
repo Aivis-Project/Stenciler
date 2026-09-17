@@ -4229,33 +4229,17 @@
   resolved "https://registry.yarnpkg.com/@sindresorhus/merge-streams/-/merge-streams-4.0.0.tgz#abb11d99aeb6d27f1b563c38147a72d50058e339"
   integrity sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ==
 
-"@soundtouchjs/audio-worklet@^2.0.4":
-  version "2.0.4"
-  resolved "https://registry.yarnpkg.com/@soundtouchjs/audio-worklet/-/audio-worklet-2.0.4.tgz#ef2fd704db588f4beb18fb86fb9b58bd3ce8d076"
-  integrity sha512-Qfj0wjo3sG5vLsgEeepvs0xo9KjhpicYB1JOMEqnLyy79/DPleNE3x2qwVTdb7ATl0NVFtSyGJggLmY1M40viA==
+"@soundtouchjs/core@^2.0.4":
+  version "2.1.1"
+  resolved "https://registry.yarnpkg.com/@soundtouchjs/core/-/core-2.1.1.tgz#9a8117ac965d93348b4208e0434ae801c411fa88"
+  integrity sha512-ccBiG9/zHdM1Sx1RUkXWBgRYFI1HCiUHHwRK8gAvVNgmcafBgUzRP6Czn7pUPcHgSQus+i3Eu3DlfBR24wqspA==
   dependencies:
-    "@soundtouchjs/core" "2.0.4"
-    "@soundtouchjs/interpolation-strategy-lanczos" "2.0.4"
-    "@soundtouchjs/worklet-base" "2.0.4"
+    "@soundtouchjs/interpolation-strategy-lanczos" "2.1.1"
 
-"@soundtouchjs/core@2.0.4":
-  version "2.0.4"
-  resolved "https://registry.yarnpkg.com/@soundtouchjs/core/-/core-2.0.4.tgz#25b0d1f33608cc1140542389717b0a1f59b3ac0f"
-  integrity sha512-QVCEtyyVPPFGA4WW9NAXKZb/ujLpUGZeMexkuqJYwh0lVZ5fV+iWQHfI86xLpBSo676E0M+5cskBd6gecV8pUA==
-  dependencies:
-    "@soundtouchjs/interpolation-strategy-lanczos" "2.0.4"
-
-"@soundtouchjs/interpolation-strategy-lanczos@2.0.4":
-  version "2.0.4"
-  resolved "https://registry.yarnpkg.com/@soundtouchjs/interpolation-strategy-lanczos/-/interpolation-strategy-lanczos-2.0.4.tgz#206443414d46ad908be3ecea58b3c93e5e92dd8e"
-  integrity sha512-yjmKTFqxcfZbR34gVybaMjrYJETvYk6gKzgRpZ1NQsIdQdLJnbFnvn88H2HH7NUUZgcUTtC+y9fsQWFurw755w==
-
-"@soundtouchjs/worklet-base@2.0.4":
-  version "2.0.4"
-  resolved "https://registry.yarnpkg.com/@soundtouchjs/worklet-base/-/worklet-base-2.0.4.tgz#6382bf5835d328f2ff944679dc06404bbab4392f"
-  integrity sha512-2gj49iFxrsvxuecFYIfeJFcgnMp6y5lSHCa5kykBPFOsnmSIfTVJYJCNrFNn4m6hWhobBQbdS/TfHptKehaBLg==
-  dependencies:
-    "@soundtouchjs/core" "2.0.4"
+"@soundtouchjs/interpolation-strategy-lanczos@2.1.1":
+  version "2.1.1"
+  resolved "https://registry.yarnpkg.com/@soundtouchjs/interpolation-strategy-lanczos/-/interpolation-strategy-lanczos-2.1.1.tgz#37f2a6896284ff175d5da210d5dee1e39981b760"
+  integrity sha512-EX4qVLnOJ9pKfL7iSPJSJDKDAoZ4d7JO7KTKMPVo2XIhlmT/2hTZC5dWL/R9Jv3XC7kyQeteeGcogWP6DPi47A==
 
 "@spectrum-icons/ui@^3.7.1":
   version "3.7.1"
