@@ -5,7 +5,6 @@ import { useRef } from 'react';
 import { TRACK_HEADER_WIDTH } from '~/constants';
 import { useSnackbar } from '~/contexts/snackbar';
 import {
-    clusteringSpeakerId,
     inflightRegion,
     isMarqueeSelecting,
     isPlaying,
@@ -17,7 +16,6 @@ import {
     timelineWidth,
     trackHeight,
 } from '~/stores/editor';
-import { runClusterForSpeaker } from '~/utils/api';
 import { seek, startPlayback } from '~/utils/playback';
 import { addRegion } from '~/utils/regions';
 import { beginMarqueeSelection, clearRegionSelection } from '~/utils/selection';
@@ -74,8 +72,6 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
     const soloIds = soloSpeakerIds.value;
     const hasAnySolo = soloIds.size > 0;
     const isThisTrackDimmed = hasAnySolo === true && soloIds.has(speaker.id) === false;
-    const isClustering = clusteringSpeakerId.value === speaker.id;
-    const isAnyClustering = clusteringSpeakerId.value !== null;
 
     // 進行中の新規ドラッグがこのトラックのものなら、半透明のプレビューを描く
     const inflight = inflightRegion.value;
@@ -216,19 +212,6 @@ export default function TrackRow({ speaker, waveformElement }: TrackRowProps) {
                                 onPress={toggleSolo}
                             >
                                 <Icon icon="solar:volume-loud-bold" width={18} />
-                            </Button>
-                        </Tooltip>
-                        <Tooltip content="自動検出">
-                            <Button
-                                size="sm"
-                                isIconOnly
-                                variant="flat"
-                                isLoading={isClustering}
-                                isDisabled={isAnyClustering}
-                                aria-label={`${speaker.name} のリージョンを自動検出`}
-                                onPress={() => void runClusterForSpeaker(speaker.id, showSnackbar)}
-                            >
-                                <Icon icon="solar:magic-stick-3-bold" width={18} />
                             </Button>
                         </Tooltip>
                     </div>

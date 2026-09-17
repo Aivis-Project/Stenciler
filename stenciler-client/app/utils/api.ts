@@ -5,7 +5,7 @@ import {
     audioEventSegments,
     audioFile,
     audioFileHandle,
-    clusteringSpeakerId,
+    isClustering,
     isPreprocessDialogOpen,
     isPreprocessing,
     playbackOffsetSec,
@@ -13,6 +13,7 @@ import {
     playheadSec,
     preprocessFile,
     regions,
+    speakers,
 } from '~/stores/editor';
 import { fileStem } from '~/utils/format';
 import { pushHistory } from '~/utils/history';
@@ -98,26 +99,33 @@ export async function loadEditorAudio(
 
 
 /**
- * 与えられた話者に対してクラスタリング自動検出を実行する。
- * - 最低1つの手動アンカーが必要で、2つ以上を推奨する (自動提案自身をアンカーにすると誤りが自己強化されるため、アンカーとして API に送るのは常に 'manual' リージョンだけに絞る)
- * - 実行前に、対象話者の「自動検出のまま (未編集)」のリージョンを削除してから新しい提案を反映する (判定アルゴリズムを改良して再検出しても、古い提案が残り続けないようにするため)
+ * 手動リージョンをアンカーにして、全話者のリージョンをまとめて自動検出する。
+ * - 割当は全話者のアンカーの間の投票で決まるので、話者ごとではなくエディタ全体で 1 回実行する
+ * - アンカーとして API に送るのは常に 'manual' リージョンだけ (自動提案自身をアンカーにすると誤りが自己強化されるため)。手動リージョンのある話者にだけ提案が返る
+ * - 実行前に、全話者の「自動検出のまま (未編集)」のリージョンを削除してから新しい提案を反映する (判定アルゴリズムを改良して再検出しても、古い提案が残り続けないようにするため)
  * - 削除と追加は1回の履歴 (pushHistory) にまとめ、Undo 一発で元に戻せるようにする
  */
-export async function runClusterForSpeaker(speakerId: string, showSnackbar: SnackbarShow): Promise<void> {
+export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     const file = audioFile.value;
-    if (file === null) {
+    if (file === null || isClustering.value === true) {
         return;
     }
-    const manualAnchorCount = regions.value.filter((region) => (
-        region.speakerId === speakerId && region.origin === 'manual'
-    )).length;
-    if (manualAnchorCount === 0) {
-        showSnackbar('warning', '自動検出には、この話者の手動選択範囲が少なくとも1つ必要です。');
+    const manualCountBySpeaker = new Map<string, number>();
+    for (const region of regions.value) {
+        if (region.origin === 'manual') {
+            manualCountBySpeaker.set(region.speakerId, (manualCountBySpeaker.get(region.speakerId) ?? 0) + 1);
+        }
+    }
+    if (manualCountBySpeaker.size === 0) {
+        showSnackbar('warning', '自動検出には、いずれかの話者で手動で囲った範囲が少なくとも1つ必要です。');
         return;
     }
-    // アンカーが 1 件だけだと、その 1 件が典型的な声でないときに割当全体が崩れることがあるため、実行はするが 2 件以上を促す
-    if (manualAnchorCount === 1) {
-        showSnackbar('warning', 'この話者の手動選択範囲が1つだけです。2つ以上囲ってから自動検出すると提案が安定します。');
+    // アンカーが 1 件だけの話者は、その 1 件が典型的な声でないときに割当全体が崩れることがあるため、実行はするが 2 件以上を促す
+    const singleAnchorSpeakerNames = speakers.value
+        .filter((speaker) => manualCountBySpeaker.get(speaker.id) === 1)
+        .map((speaker) => speaker.name);
+    if (singleAnchorSpeakerNames.length > 0) {
+        showSnackbar('warning', `${singleAnchorSpeakerNames.join('・')}の手動選択範囲が1つだけです。2つ以上囲ってから自動検出すると提案が安定します。`);
     }
 
     // 要求時点の音声・アンカー(手動リージョン)・検出結果の参照を保持しておく。
@@ -126,7 +134,7 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
     const requestRegionsSnapshot = regions.value;
     const requestSegmentsSnapshot = audioEventSegments.value;
 
-    clusteringSpeakerId.value = speakerId;
+    isClustering.value = true;
     let payload: APIClusterResponse;
     try {
         const response = await clusterAPI({
@@ -155,7 +163,7 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
         console.error('Cluster API call failed:', error);
         return;
     } finally {
-        clusteringSpeakerId.value = null;
+        isClustering.value = false;
     }
 
     // 処理中に音声を切り替えた (別プロジェクトを開いた)、アンカーを編集した、検出をやり直した、のいずれかが起きていたら、応答は現在の状態と対応しなくなっているため破棄する
@@ -168,34 +176,34 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
         return;
     }
 
-    const proposedRegions = payload.regions_by_speaker[speakerId] ?? [];
-
-    // 対象話者の未編集 (自動検出のまま) のリージョンを先に取り除き、以降はこの削除後の一覧を基準にする
-    const remainingRegions = regions.value.filter((region) => (
-        region.speakerId !== speakerId || region.origin !== 'auto'
-    ));
+    // 全話者の未編集 (自動検出のまま) のリージョンを先に取り除き、以降はこの削除後の一覧 (= 手動リージョンだけ) を基準にする
+    const remainingRegions = regions.value.filter((region) => region.origin !== 'auto');
     const removedAutoCount = regions.value.length - remainingRegions.length;
-    const existingManualRegions = remainingRegions.filter((region) => region.speakerId === speakerId);
 
     // 同一話者の手動リージョンと時間交差する提案だけを除外する (他話者との交差は正当なオーバーラップ)
-    const additions = proposedRegions
-        .filter((region) => existingManualRegions.some((existingRegion) => (
-            existingRegion.startSec < region.end_sec && existingRegion.endSec > region.start_sec
-        )) === false)
-        .map((region: APIRegionPayload) => ({
-            id: createRegionId(),
-            speakerId: region.speaker_id,
-            startSec: region.start_sec,
-            endSec: region.end_sec,
-            // クラスタリング自動検出で追加されるリージョンは常にタグなしから始める (タグ付与は手動)
-            tagId: null,
-            origin: 'auto' as const,
-            trust: region.trust,
-        }));
+    const knownSpeakerIds = new Set(speakers.value.map((speaker) => speaker.id));
+    const additions = Object.entries(payload.regions_by_speaker)
+        .filter(([speakerId]) => knownSpeakerIds.has(speakerId))
+        .flatMap(([speakerId, proposedRegions]) => proposedRegions
+            .filter((region) => remainingRegions.some((existingRegion) => (
+                existingRegion.speakerId === speakerId
+                && existingRegion.startSec < region.end_sec
+                && existingRegion.endSec > region.start_sec
+            )) === false)
+            .map((region: APIRegionPayload) => ({
+                id: createRegionId(),
+                speakerId: region.speaker_id,
+                startSec: region.start_sec,
+                endSec: region.end_sec,
+                // クラスタリング自動検出で追加されるリージョンは常にタグなしから始める (タグ付与は手動)
+                tagId: null,
+                origin: 'auto' as const,
+                trust: region.trust,
+            })));
 
     // 消える古い提案も新しい提案もない場合だけ、状態を変えずに終える
     if (removedAutoCount === 0 && additions.length === 0) {
-        showSnackbar('warning', 'この話者に追加できる自動検出区間はありませんでした。');
+        showSnackbar('warning', '追加できる自動検出区間はありませんでした。手動で囲った範囲を増やすと提案が出やすくなります。');
         return;
     }
 
@@ -210,10 +218,15 @@ export async function runClusterForSpeaker(speakerId: string, showSnackbar: Snac
         return;
     }
 
-    // 旧提案の置き換え件数があれば文言に足す
-    let message = `${additions.length}区間を自動検出結果として追加しました。`;
+    // 話者ごとの件数を添え、旧提案の置き換え件数があれば文言に足す
+    const countBySpeaker = speakers.value
+        .map((speaker) => ({ name: speaker.name, count: additions.filter((region) => region.speakerId === speaker.id).length }))
+        .filter((item) => item.count > 0)
+        .map((item) => `${item.name} ${item.count}`)
+        .join('・');
+    let message = `${additions.length}区間を自動検出結果として追加しました (${countBySpeaker})。`;
     if (removedAutoCount > 0) {
-        message += `(未編集だった旧提案${removedAutoCount}件を置き換えました)`;
+        message += `未編集だった旧提案${removedAutoCount}件を置き換えました。`;
     }
     showSnackbar('success', message);
 }

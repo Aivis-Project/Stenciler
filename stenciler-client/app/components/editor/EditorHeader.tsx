@@ -11,6 +11,7 @@ import {
     editingSpeakers,
     isEditorReady,
     isExportDialogOpen,
+    isClustering,
     isExporting,
     isPaused,
     isPlaying,
@@ -25,6 +26,7 @@ import {
     playbackRate,
     playheadSec,
 } from '~/stores/editor';
+import { runCluster } from '~/utils/api';
 import { formatTime } from '~/utils/format';
 import { redo, undo } from '~/utils/history';
 import { pausePlayback, seekToProjectEnd, seekToProjectStart, setPlaybackRate, togglePlayStop } from '~/utils/playback';
@@ -165,8 +167,17 @@ export default function EditorHeader() {
                 </div>
             </div>
 
-            {/* ***** 右ブロック: 保存・音声書き出し・話者設定 ***** */}
+            {/* ***** 右ブロック: 自動検出・保存・音声書き出し・話者設定 ***** */}
             <div className="flex items-center gap-2">
+                <Tooltip content="手動で囲った範囲を手がかりに、全話者のリージョンをまとめて自動検出する (未編集の旧提案は置き換える)">
+                    <Button
+                        variant="flat"
+                        isLoading={isClustering.value}
+                        isDisabled={isClustering.value}
+                        startContent={isClustering.value === true ? undefined : <Icon icon="solar:magic-stick-3-bold" width={18} />}
+                        onPress={() => void runCluster(showSnackbar)}
+                    >{isClustering.value === true ? '自動検出中...' : '自動検出'}</Button>
+                </Tooltip>
                 <Tooltip content={`プロジェクトを保存 (${formatShortcut(modKey, 'S')})`}>
                     <Button
                         color="primary"

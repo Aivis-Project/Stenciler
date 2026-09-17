@@ -87,8 +87,8 @@ export const isSaving = signal(false);
 /** プロジェクトに保存されていない変更があるか */
 export const isProjectDirty = signal(false);
 
-/** クラスタリング自動検出を実行中の話者 ID。null なら誰も実行していない */
-export const clusteringSpeakerId = signal<string | null>(null);
+/** 自動検出 (全話者の提案をまとめて取り直す) を実行中か */
+export const isClustering = signal(false);
 
 // ***** 再生関連 *****
 

@@ -34,7 +34,7 @@ export const SPEAKER_COLOR_PRESETS = ['#41A2EC', '#F5A623', '#FBEEEA', '#48C78E'
  */
 export const AUDIO_EVENT_DETECTION_VERSION = 3;
 
-/** トラック左側の固定ヘッダー (話者名・ソロ・自動検出) の幅 */
+/** トラック左側の固定ヘッダー (話者名・ソロ) の幅 */
 export const TRACK_HEADER_WIDTH = 188;
 
 /** 起動時のトラック高さ (DAW 風に少し縦に余裕を持たせる) */
