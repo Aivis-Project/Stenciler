@@ -124,6 +124,8 @@ export type ProjectFile = {
     regions: Array<Pick<Region, 'speakerId' | 'startSec' | 'endSec' | 'tagId'> & { origin?: RegionOrigin; trust?: RegionTrust }>;
     /** 音響イベント検出の結果キャッシュ (音声ファイルとの対応が変わらない前提で再利用) */
     audioEventSegments?: AudioEventSegment[];
+    /** audioEventSegments を作った検出規則の版。版の導入前に保存した JSON には存在しない (欠落は旧規則として読む) */
+    detectionVersion?: number;
     /** タイムライン倍率・再生速度・スナップなどの UI 設定 */
     editorSettings?: ProjectEditorSettings;
 };

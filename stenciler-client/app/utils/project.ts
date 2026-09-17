@@ -1,4 +1,5 @@
 import {
+    AUDIO_EVENT_DETECTION_VERSION,
     createDefaultSpeakers,
     DEFAULT_IS_SNAP_ENABLED,
     DEFAULT_PIXELS_PER_SECOND,
@@ -61,7 +62,7 @@ export function isProjectDurationMatch(recordedDurationSec: number, actualDurati
 
 /**
  * プロジェクト JSON に保存済みの検出結果をそのまま使えるか判定する。
- * 音声ファイル名・音声長・音響イベント配列の 3 点が揃っていない場合は検出を再実行する
+ * 音声ファイル名・音声長・音響イベント配列・検出規則の版の 4 点が揃っていない場合は検出を再実行する
  * (歌唱や音楽の種別を持たない旧形式の保存結果も、種別の検証で弾かれて再実行される)
  * @param project 読み込んだプロジェクト JSON
  * @param audioFileName スタート画面で選んだ音声ファイル名
@@ -73,6 +74,10 @@ export function canUseProjectDetectionCache(project: ProjectFile, audioFileName:
         return false;
     }
     if (project.durationSec === undefined) {
+        return false;
+    }
+    // 検出規則が変わった後に保存前の結果を使い続けると、規則の変更が既存プロジェクトへ反映されない
+    if (project.detectionVersion !== AUDIO_EVENT_DETECTION_VERSION) {
         return false;
     }
     if (project.audioFileName !== audioFileName) {
@@ -170,6 +175,11 @@ function validateOptionalProjectFields(rawProject: Record<string, unknown>): voi
             if (isValidAudioEventSegment(segment) === false) {
                 throw new Error('Project audioEventSegments contains an invalid segment.');
             }
+        }
+    }
+    if ('detectionVersion' in rawProject && rawProject.detectionVersion !== undefined) {
+        if (typeof rawProject.detectionVersion !== 'number') {
+            throw new Error('Project detectionVersion must be a number.');
         }
     }
     if ('editorSettings' in rawProject && rawProject.editorSettings !== undefined) {
@@ -280,6 +290,7 @@ export function buildProjectFile(): ProjectFile {
                 ...(region.trust !== undefined ? { trust: region.trust } : {}),
             })),
         audioEventSegments: buildProjectAudioEventSegments(),
+        detectionVersion: AUDIO_EVENT_DETECTION_VERSION,
         editorSettings: buildProjectEditorSettings(),
     };
 }
