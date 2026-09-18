@@ -260,6 +260,7 @@ class AudioEventDetection:
         隣のイベントまでに無音へ落ちなければ、音が途切れずに続いているので隣のイベントの境界まで伸ばす。
         SPEECH_BOUNDARY_MAX_EXTENSION_SECONDS の範囲でも無音へ落ちなければ、BGM などが続いているとみなして境界は動かさない。
         終端を先に伸ばし、その結果を次の区間の先頭側の探索範囲の上限にするので、伸ばした区間同士が重なることはない。
+        窓の番号から戻した秒は隣の区間の秒をわずかに越えることがあるため、隣の区間の秒そのものでも抑えて、重なりが外へ出ないようにする。
 
         Args:
             segments (list[AudioEventSegment]): 偽陽性を除外済みの音響イベント区間
@@ -287,6 +288,9 @@ class AudioEventDetection:
         end_windows = np.array(
             [round(segment.end_sec / SPEECH_BOUNDARY_WINDOW_SECONDS) for segment in sorted_segments], dtype=np.int64
         )
+        # 境界の秒も別に持つ。窓の番号は丸めた値なので、隣の区間と接する境界は窓ではなく隣の区間の秒に合わせる必要がある
+        start_secs = np.array([segment.start_sec for segment in sorted_segments], dtype=np.float64)
+        end_secs = np.array([segment.end_sec for segment in sorted_segments], dtype=np.float64)
 
         # ***** 終端を後ろへ伸ばす *****
         # 自分の終端より後まで続く他のイベントのうち、最も早く始まるものの開始を上限にする
@@ -296,15 +300,22 @@ class AudioEventDetection:
         for index, segment in enumerate(sorted_segments):
             if segment.event != 'speech':
                 continue
-            later_starts = start_windows[end_windows > end_windows[index]]
+            later_mask = end_windows > end_windows[index]
+            later_starts = start_windows[later_mask]
             next_start_window = int(later_starts.min()) if len(later_starts) > 0 else window_count
+            # 窓の番号へ丸めた上限と、丸める前の開始秒の上限を両方持つ (窓の番号から戻した秒が隣の開始秒を越えることがあるため)
+            next_start_sec = float(start_secs[later_mask].min()) if len(later_starts) > 0 else float('inf')
             new_end_window = AudioEventDetection._find_silence_boundary(
                 window_rms_db, int(end_windows[index]), next_start_window, 1
             )
             if new_end_window is not None and new_end_window > end_windows[index]:
-                end_windows[index] = new_end_window
-                extended_end_indices.add(index)
-                extended_end_count += 1
+                new_end_sec = min(float(new_end_window) * SPEECH_BOUNDARY_WINDOW_SECONDS, next_start_sec)
+                # 隣の開始秒で抑えた結果として元の終端より後ろへ動かないなら、境界は伸ばさない
+                if new_end_sec > end_secs[index]:
+                    end_windows[index] = new_end_window
+                    end_secs[index] = new_end_sec
+                    extended_end_indices.add(index)
+                    extended_end_count += 1
 
         # ***** 先頭を前へ伸ばす *****
         # 自分の先頭より前に始まる他のイベントのうち、最も遅く終わるものの終端を下限にする
@@ -314,24 +325,31 @@ class AudioEventDetection:
         for index, segment in enumerate(sorted_segments):
             if segment.event != 'speech':
                 continue
-            earlier_ends = end_windows[start_windows < start_windows[index]]
+            earlier_mask = start_windows < start_windows[index]
+            earlier_ends = end_windows[earlier_mask]
             previous_end_window = int(earlier_ends.max()) if len(earlier_ends) > 0 else 0
+            # 終端側と同じく、窓の番号から戻した秒が前の区間の終端秒を下回らないよう、伸ばした後の終端秒を下限に持つ
+            previous_end_sec = float(end_secs[earlier_mask].max()) if len(earlier_ends) > 0 else 0.0
             new_start_window = AudioEventDetection._find_silence_boundary(
                 window_rms_db, int(start_windows[index]), previous_end_window, -1
             )
             if new_start_window is not None and new_start_window < start_windows[index]:
-                start_windows[index] = new_start_window
-                extended_start_indices.add(index)
-                extended_start_count += 1
+                new_start_sec = max(float(new_start_window) * SPEECH_BOUNDARY_WINDOW_SECONDS, previous_end_sec)
+                # 前の終端秒で抑えた結果として元の先頭より前へ動かないなら、境界は伸ばさない
+                if new_start_sec < start_secs[index]:
+                    start_windows[index] = new_start_window
+                    start_secs[index] = new_start_sec
+                    extended_start_indices.add(index)
+                    extended_start_count += 1
 
         extended_segments: list[AudioEventSegment] = []
         for index, segment in enumerate(sorted_segments):
-            # 伸ばした境界だけ窓の秒数へ置き、それ以外は検出器が出した秒数を保つ
+            # 伸ばした境界だけ求めた秒へ置き、それ以外は検出器が出した秒数を保つ
             update: dict[str, float] = {}
             if index in extended_start_indices:
-                update['start_sec'] = float(start_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
+                update['start_sec'] = float(start_secs[index])
             if index in extended_end_indices:
-                update['end_sec'] = float(end_windows[index]) * SPEECH_BOUNDARY_WINDOW_SECONDS
+                update['end_sec'] = float(end_secs[index])
             extended_segments.append(segment.model_copy(update=update) if len(update) > 0 else segment)
 
         if extended_start_count > 0 or extended_end_count > 0:
