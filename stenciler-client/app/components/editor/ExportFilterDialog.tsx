@@ -6,6 +6,7 @@ import {
     ModalContent,
     ModalFooter,
     ModalHeader,
+    Progress,
     RadioGroup,
     Radio,
 } from '@heroui/react';
@@ -15,6 +16,7 @@ import { useEffect, useRef } from 'react';
 
 import { useSnackbar } from '~/contexts/snackbar';
 import {
+    exportProgress,
     isExportDialogOpen,
     isExporting,
     orderedSpeakers,
@@ -269,6 +271,19 @@ export default function ExportFilterDialog() {
                     </div>
                 </ModalBody>
                 <ModalFooter>
+                    {/* 書き出し中は、ボタンの左に FLAC への変換と ZIP へのまとめの進み具合を出す */}
+                    {exportProgress.value !== null && (
+                        <Progress
+                            className="mr-2 min-w-0 flex-1 self-center"
+                            classNames={{ label: 'text-sm', value: 'text-sm' }}
+                            size="sm"
+                            color="primary"
+                            aria-label="書き出しの進み具合"
+                            label={exportProgress.value.phase === 'encode' ? '音声を FLAC に変換しています' : 'ZIP ファイルにまとめています'}
+                            value={exportProgress.value.percent}
+                            showValueLabel={true}
+                        />
+                    )}
                     <Button
                         variant="flat"
                         isDisabled={isExporting.value}

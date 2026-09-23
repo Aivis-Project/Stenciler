@@ -66,6 +66,10 @@ export default defineConfig({
             },
         },
     },
+    worker: {
+        // FLAC エンコード用の Worker はモジュール Worker として読み込み、依存を本体と同じ ES モジュールで束ねる
+        format: 'es',
+    },
     preview: {
         host: '0.0.0.0',
         port: 10400,

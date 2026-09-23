@@ -7,18 +7,20 @@ import {
 } from '~/constants';
 import {
     audioBufferSignal,
+    exportProgress,
     isExporting,
     orderedSpeakers,
     regions,
     speakers,
 } from '~/stores/editor';
 import Utils from '~/utils';
-import { encodeAudioBufferToFLAC } from '~/utils/flac';
+import { countFLACEncodeFrames, FLACEncoderPool } from '~/utils/flac';
 import { buildSegmentExportFilename, sanitizeExportFilenameStem } from '~/utils/format';
 import { downloadBlob } from '~/utils/picker';
 import { buildProjectFile } from '~/utils/project';
 
 import type { Region } from '~/types';
+import type { FLACEncodePart } from '~/utils/flac';
 import type { SnackbarShow } from '~/utils/types';
 
 
@@ -268,140 +270,66 @@ function buildSegmentExportUnits(filteredRegions: Region[], shouldMergeAdjacent:
 
 
 /**
- * 複数区間を、区間間に元タイムラインと同長の無音を挿入しながら 1 つの AudioBuffer に連結する。
- * 厳密モード (segments が 1 件) では単区間切り出しと同じ結果になる
+ * 出力単位を、FLAC を構成する部品 (元音声の範囲と子区間の間の無音) の並びへ変換する。
+ * 隣接マージした子区間の間には元タイムラインと同じ長さの無音を入れ、ギャップ中の他話者の声を混ぜない。
+ * 厳密モード (segments が 1 件) では単区間の切り出しと同じ結果になる
  *
- * @param buffer 元音声
- * @param segments 連結する区間 (時系列順)
- * @returns 連結済み AudioBuffer
+ * @param unit 出力単位
+ * @param buffer 元音声 (サンプルレートと長さだけを使う)
+ * @returns 時系列順の部品
  */
-function concatenateSegmentsWithGapSilence(
-    buffer: AudioBuffer,
-    segments: Array<{ startSec: number; endSec: number }>,
-): AudioBuffer {
-    if (segments.length === 1) {
-        const sampleRate = buffer.sampleRate;
-        const channelCount = buffer.numberOfChannels;
-        const startIndex = Math.round(segments[0].startSec * sampleRate);
-        const endIndex = Math.round(segments[0].endSec * sampleRate);
-        const sliceLength = endIndex - startIndex;
-        const slicedBuffer = new OfflineAudioContext(channelCount, sliceLength, sampleRate).createBuffer(
-            channelCount,
-            sliceLength,
-            sampleRate,
-        );
-        for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-            slicedBuffer.copyToChannel(
-                buffer.getChannelData(channelIndex).slice(startIndex, endIndex) as unknown as Parameters<AudioBuffer['copyToChannel']>[0],
-                channelIndex,
-                0,
-            );
-        }
-        return slicedBuffer;
-    }
-
+function buildUnitEncodeParts(unit: SegmentExportUnit, buffer: AudioBuffer): FLACEncodePart[] {
     const sampleRate = buffer.sampleRate;
-    const channelCount = buffer.numberOfChannels;
-    const chunksByChannel = Array.from({ length: channelCount }, () => [] as Float32Array[]);
-
-    for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
-        const segment = segments[segmentIndex];
-        const startIndex = Math.round(segment.startSec * sampleRate);
-        const endIndex = Math.round(segment.endSec * sampleRate);
-        for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-            chunksByChannel[channelIndex].push(buffer.getChannelData(channelIndex).slice(startIndex, endIndex));
-        }
-        if (segmentIndex < segments.length - 1) {
-            const gapSec = segments[segmentIndex + 1].startSec - segment.endSec;
-            const silenceSamples = Math.max(0, Math.round(gapSec * sampleRate));
-            if (silenceSamples > 0) {
-                const silenceChunk = new Float32Array(silenceSamples);
-                for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-                    chunksByChannel[channelIndex].push(silenceChunk);
-                }
-            }
+    const parts: FLACEncodePart[] = [];
+    for (let segmentIndex = 0; segmentIndex < unit.segments.length; segmentIndex += 1) {
+        const segment = unit.segments[segmentIndex];
+        // 元音声の範囲外を指すことはないが、端数の丸めで末尾を越えても切り出しが失敗しないよう音声長に収める
+        const startFrame = Math.min(buffer.length, Math.max(0, Math.round(segment.startSec * sampleRate)));
+        const endFrame = Math.min(buffer.length, Math.max(startFrame, Math.round(segment.endSec * sampleRate)));
+        parts.push({ startFrame, endFrame });
+        if (segmentIndex < unit.segments.length - 1) {
+            const gapSec = unit.segments[segmentIndex + 1].startSec - segment.endSec;
+            parts.push({ silenceFrames: Math.max(0, Math.round(gapSec * sampleRate)) });
         }
     }
-
-    const totalSamples = chunksByChannel[0].reduce((total, chunk) => total + chunk.length, 0);
-    const offlineContext = new OfflineAudioContext(channelCount, totalSamples, sampleRate);
-    const concatenatedBuffer = offlineContext.createBuffer(channelCount, totalSamples, sampleRate);
-    for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-        let cursor = 0;
-        for (const chunk of chunksByChannel[channelIndex]) {
-            concatenatedBuffer.copyToChannel(
-                chunk as unknown as Parameters<AudioBuffer['copyToChannel']>[0],
-                channelIndex,
-                cursor,
-            );
-            cursor += chunk.length;
-        }
-    }
-    return concatenatedBuffer;
+    return parts;
 }
 
 
 /**
- * 複数の AudioBuffer を固定長無音でつないで 1 本にする。
- * 話者ごと連結で、別発話ブロック同士を 1.5 秒無音で区切るときに使う
+ * エンコードを終えたサンプル数を積算し、書き出し全体に対する割合として画面へ渡すコールバックを作る
  *
- * @param audioBuffers 連結するバッファ (同一 sampleRate / channelCount を前提)
- * @param betweenSilenceSec バッファ間に挿入する無音 (秒)
+ * @param totalFrames 書き出す全 FLAC の総サンプル数
+ * @returns FLACEncoderPool.encode() に渡すコールバック
  */
-function concatenateAudioBuffersWithSilence(audioBuffers: AudioBuffer[], betweenSilenceSec: number): AudioBuffer {
-    if (audioBuffers.length === 0) {
-        throw new Error('concatenateAudioBuffersWithSilence requires at least one AudioBuffer');
-    }
-    if (audioBuffers.length === 1) {
-        return audioBuffers[0];
-    }
-
-    const sampleRate = audioBuffers[0].sampleRate;
-    const channelCount = audioBuffers[0].numberOfChannels;
-    const silenceSamples = Math.max(0, Math.round(betweenSilenceSec * sampleRate));
-    const silenceChunk = silenceSamples > 0 ? new Float32Array(silenceSamples) : null;
-    const chunksByChannel = Array.from({ length: channelCount }, () => [] as Float32Array[]);
-
-    for (let bufferIndex = 0; bufferIndex < audioBuffers.length; bufferIndex += 1) {
-        const audioBuffer = audioBuffers[bufferIndex];
-        for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-            chunksByChannel[channelIndex].push(audioBuffer.getChannelData(channelIndex));
+function createEncodeProgressReporter(totalFrames: number): (frameCount: number) => void {
+    let encodedFrames = 0;
+    exportProgress.value = { phase: 'encode', percent: 0 };
+    return (frameCount) => {
+        encodedFrames += frameCount;
+        const percent = totalFrames > 0 ? Math.min(100, Math.floor((encodedFrames / totalFrames) * 100)) : 100;
+        // 整数の割合が変わったときだけ更新し、書き出しダイアログの再描画を 100 回程度に抑える
+        if (exportProgress.value?.percent !== percent) {
+            exportProgress.value = { phase: 'encode', percent };
         }
-        if (bufferIndex < audioBuffers.length - 1 && silenceChunk !== null) {
-            for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-                chunksByChannel[channelIndex].push(silenceChunk);
-            }
-        }
-    }
-
-    const totalSamples = chunksByChannel[0].reduce((total, chunk) => total + chunk.length, 0);
-    const offlineContext = new OfflineAudioContext(channelCount, totalSamples, sampleRate);
-    const concatenatedBuffer = offlineContext.createBuffer(channelCount, totalSamples, sampleRate);
-    for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
-        let cursor = 0;
-        for (const chunk of chunksByChannel[channelIndex]) {
-            concatenatedBuffer.copyToChannel(
-                chunk as unknown as Parameters<AudioBuffer['copyToChannel']>[0],
-                channelIndex,
-                cursor,
-            );
-            cursor += chunk.length;
-        }
-    }
-    return concatenatedBuffer;
+    };
 }
 
 
 /**
- * 出力単位 (単区間または隣接マージ済み) を FLAC バイナリへエンコードする。
- * @param buffer 元音声
- * @param unit 切り出す区間
- * @param bitDepth 保存するビット深度
- * @returns FLAC バイナリ
+ * zip を Blob にまとめる。JSZip は非同期に少しずつ処理するので、その進み具合を画面へ渡す
+ *
+ * @param zip FLAC と manifest を格納済みの zip
+ * @returns zip ファイルの Blob
  */
-function encodeSegmentUnitToFLAC(buffer: AudioBuffer, unit: SegmentExportUnit, bitDepth: 16 | 24): Uint8Array {
-    const concatenatedBuffer = concatenateSegmentsWithGapSilence(buffer, unit.segments);
-    return encodeAudioBufferToFLAC(concatenatedBuffer, 0, concatenatedBuffer.duration, bitDepth);
+async function generateZipBlob(zip: JSZip): Promise<Blob> {
+    exportProgress.value = { phase: 'archive', percent: 0 };
+    return await zip.generateAsync({ type: 'blob' }, (metadata) => {
+        const percent = Math.floor(metadata.percent);
+        if (exportProgress.value?.percent !== percent) {
+            exportProgress.value = { phase: 'archive', percent };
+        }
+    });
 }
 
 
@@ -429,7 +357,7 @@ export async function exportSegmentZip(
 
     isExporting.value = true;
     try {
-        // FLAC エンコードがメインスレッドを長く占有する前に、書き出しボタンの処理中表示を画面へ出す
+        // 区間の集計と Worker の起動より先に、書き出しボタンの処理中表示を画面へ出す
         await Utils.waitForNextPaint();
 
         // フィルタ未指定なら「全話者・全タグ」相当を使う
@@ -453,6 +381,8 @@ export async function exportSegmentZip(
         const manifestFiles: ExportManifestFileEntry[] = [];
         // 話者 ID → 表示名の逆引き (manifest の overlaps に被り相手の名前を載せるのに使う)
         const speakerNameById = new Map(speakers.value.map((item) => [item.id, item.name]));
+        // zip へ格納するファイルと、その中身を作る部品 (manifest と同じ時系列順)
+        const encodeJobs: Array<{ folderName: string; fileName: string; parts: FLACEncodePart[] }> = [];
         let overlappedFileCount = 0;
 
         for (const unit of exportUnits) {
@@ -482,9 +412,8 @@ export async function exportSegmentZip(
             // overlapped 側のファイル名には被り率を付け、フォルダをフラット化しても混入度合いが追えるようにする
             const overlapPercent = isOverlapped === true ? formatOverlapPercent(overlapInfo.overlapRatio) : null;
             const flacName = buildSegmentExportFilename(nextLocalIndex, exportStartSec, exportEndSec, overlapPercent);
-            const flacData = encodeSegmentUnitToFLAC(buffer, unit, bitDepth);
             // 話者フォルダの中をさらにタグ別にサブフォルダ化することで、書き出し後の TTS 学習素材選別を機械化しやすくする
-            zip.folder(finalFolderName)?.file(flacName, flacData);
+            encodeJobs.push({ folderName: finalFolderName, fileName: flacName, parts: buildUnitEncodeParts(unit, buffer) });
 
             // manifest エントリを積む (被り相手の話者名も解決して機械処理と人間の目視の両方で追えるようにする)
             const tagName = unit.tagId !== null
@@ -511,6 +440,21 @@ export async function exportSegmentZip(
             });
         }
 
+        // FLAC のエンコードは Worker 群へ並列に割り振り、メインスレッドは画面の更新と区間の切り出しだけを受け持つ
+        const reportEncodedFrames = createEncodeProgressReporter(
+            encodeJobs.reduce((total, job) => total + countFLACEncodeFrames(job.parts), 0),
+        );
+        const pool = new FLACEncoderPool();
+        let encodedFiles: Uint8Array[];
+        try {
+            encodedFiles = await Promise.all(encodeJobs.map((job) => pool.encode(buffer, job.parts, bitDepth, reportEncodedFrames)));
+        } finally {
+            pool.dispose();
+        }
+        encodeJobs.forEach((job, jobIndex) => {
+            zip.folder(job.folderName)?.file(job.fileName, encodedFiles[jobIndex]);
+        });
+
         // manifest はプロジェクト JSON を無加工で埋め込み、書き出し由来の情報だけを files に追加するラッパー形式。
         // マスクの正本スキーマをプロジェクト JSON の 1 つに保ちながら、消費側が交差計算を再実装せずに済むようにする
         const manifest = {
@@ -522,7 +466,7 @@ export async function exportSegmentZip(
         };
         zip.file('manifest.json', JSON.stringify(manifest, null, 2));
 
-        const blob = await zip.generateAsync({ type: 'blob' });
+        const blob = await generateZipBlob(zip);
         downloadBlob(blob, 'stenciler-segments.zip');
         // 書き出し結果の内訳 (混入なし / 重なりあり) を通知に含め、意図しない被りの見落としに気づけるようにする
         const cleanFileCount = manifestFiles.length - overlappedFileCount;
@@ -537,6 +481,7 @@ export async function exportSegmentZip(
         showSnackbar('error', '分割音声の書き出しに失敗しました。選択範囲を確認して、もう一度書き出してください。');
     } finally {
         isExporting.value = false;
+        exportProgress.value = null;
     }
 }
 
@@ -614,12 +559,14 @@ export async function exportConcatenatedZip(
 
     isExporting.value = true;
     try {
-        // 複数話者の連結バッファ生成と FLAC エンコードより先に、書き出し中であることを画面へ知らせる
+        // 区間の集計と Worker の起動より先に、書き出し中であることを画面へ知らせる
         await Utils.waitForNextPaint();
 
         const effectiveFilter = filter ?? buildDefaultExportFilter();
         const zip = new JSZip();
-        let exportedSpeakerCount = 0;
+        // 話者ごとの出力ファイル名と、連結した 1 本を作る部品 (話者の並び順)
+        const encodeJobs: Array<{ fileName: string; parts: FLACEncodePart[] }> = [];
+        const betweenUtteranceSilenceFrames = Math.max(0, Math.round(EXPORT_CONCATENATED_BETWEEN_UTTERANCE_SILENCE_SEC * buffer.sampleRate));
         for (const speaker of orderedSpeakers.value) {
             const speakerRegions = regions.value
                 .filter((region) => (
@@ -631,25 +578,39 @@ export async function exportConcatenatedZip(
             if (speakerRegions.length === 0) {
                 continue;
             }
-            exportedSpeakerCount += 1;
 
             // 区間分割 (既定) と同じ隣接マージで「1 発話まとまり」単位を作り、時系列順に並べる
+            // まとまりの中は元タイムラインと同長の無音、まとまり同士の間は固定長の無音でつなぐ
             const utteranceUnits = buildSegmentExportUnits(speakerRegions, true)
                 .sort((a, b) => a.segments[0].startSec - b.segments[0].startSec);
-            const utteranceBuffers = utteranceUnits.map((unit) => concatenateSegmentsWithGapSilence(buffer, unit.segments));
-            const concatenatedBuffer = concatenateAudioBuffersWithSilence(
-                utteranceBuffers,
-                EXPORT_CONCATENATED_BETWEEN_UTTERANCE_SILENCE_SEC,
-            );
-            const outputName = `${String(speaker.order + 1).padStart(2, '0')}_${sanitizeExportFilenameStem(speaker.name, `speaker_${speaker.order + 1}`)}.flac`;
-            const flacData = encodeAudioBufferToFLAC(concatenatedBuffer, 0, concatenatedBuffer.duration, bitDepth);
-            zip.file(outputName, flacData);
+            const parts = utteranceUnits.flatMap((unit, unitIndex) => (
+                unitIndex === 0
+                    ? buildUnitEncodeParts(unit, buffer)
+                    : [{ silenceFrames: betweenUtteranceSilenceFrames }, ...buildUnitEncodeParts(unit, buffer)]
+            ));
+            const fileName = `${String(speaker.order + 1).padStart(2, '0')}_${sanitizeExportFilenameStem(speaker.name, `speaker_${speaker.order + 1}`)}.flac`;
+            encodeJobs.push({ fileName, parts });
         }
-        if (exportedSpeakerCount === 0) {
+        if (encodeJobs.length === 0) {
             showSnackbar('warning', '選択条件に合致する選択範囲がありません。話者・タグの選択を見直してください。');
             return;
         }
-        const blob = await zip.generateAsync({ type: 'blob' });
+
+        // 話者ごとの 1 本を Worker 群へ並列に割り振る
+        const reportEncodedFrames = createEncodeProgressReporter(
+            encodeJobs.reduce((total, job) => total + countFLACEncodeFrames(job.parts), 0),
+        );
+        const pool = new FLACEncoderPool();
+        let encodedFiles: Uint8Array[];
+        try {
+            encodedFiles = await Promise.all(encodeJobs.map((job) => pool.encode(buffer, job.parts, bitDepth, reportEncodedFrames)));
+        } finally {
+            pool.dispose();
+        }
+        encodeJobs.forEach((job, jobIndex) => {
+            zip.file(job.fileName, encodedFiles[jobIndex]);
+        });
+        const blob = await generateZipBlob(zip);
         downloadBlob(blob, 'stenciler-concatenated.zip');
         showSnackbar('success', '話者ごとに連結した音声を書き出しました。');
     } catch (error) {
@@ -657,5 +618,6 @@ export async function exportConcatenatedZip(
         showSnackbar('error', '連結音声の書き出しに失敗しました。選択範囲を確認して、もう一度書き出してください。');
     } finally {
         isExporting.value = false;
+        exportProgress.value = null;
     }
 }

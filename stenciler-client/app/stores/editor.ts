@@ -75,6 +75,12 @@ export const isRegionContextMenuOpen = signal(false);
 /** 出力 (zip 生成 + FLAC エンコード) 実行中か */
 export const isExporting = signal(false);
 
+/**
+ * 書き出しの進み具合。書き出し中でなければ null。
+ * percent は整数に丸め、細かな更新で書き出しダイアログを再描画し続けないようにする
+ */
+export const exportProgress = signal<{ phase: 'encode' | 'archive'; percent: number } | null>(null);
+
 /** 前処理 API 実行中か */
 export const isPreprocessing = signal(false);
 
