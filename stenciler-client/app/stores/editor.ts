@@ -81,6 +81,13 @@ export const isPreprocessing = signal(false);
 /** エディタ起動時の音声デコードと音響イベント検出の実行中か */
 export const isLoadingProject = signal(false);
 
+/**
+ * エディタ起動時の読み込みの進み具合。読み込み中でなければ null。
+ * decode は音声のデコード、detect はサーバーでの発話と歌唱・音楽の検出を表す。
+ * percent は整数に丸めた割合で、全体量が分からない段階では null
+ */
+export const loadingProgress = signal<{ phase: 'decode' | 'detect'; percent: number | null } | null>(null);
+
 /** プロジェクト JSON の保存中か */
 export const isSaving = signal(false);
 

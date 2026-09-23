@@ -10,6 +10,7 @@ import {
     isLoadingProject,
     isProjectDirty,
     isReturnStartDialogOpen,
+    loadingProgress,
     playbackOffsetSec,
     playbackRate,
     playbackStartSec,
@@ -28,8 +29,9 @@ import {
 } from '~/stores/editor';
 import Utils from '~/utils';
 import { loadEditorAudio } from '~/utils/api';
+import { AudioBufferAllocationError, decodeAudio } from '~/utils/decode';
 import { isPickerAbortError, isSupportedAudioFile, shouldShowLocalFileError } from '~/utils/picker';
-import { decodeAudio, stopPlayback } from '~/utils/playback';
+import { stopPlayback } from '~/utils/playback';
 import {
     applyProjectEditorSettings,
     applyProjectSnapshot,
@@ -182,7 +184,14 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
         // 既存プロジェクトの中身に問題がある場合は、音声状態を書き換える前にここで止める
         const parsedProject = project !== null ? createProjectSnapshotFromFile(project) : null;
 
-        const decodedBuffer = await decodeAudio(file);
+        // デコードの進み具合を整数の割合に丸めて画面へ渡す (細かな更新で開始画面を再描画し続けないため)
+        loadingProgress.value = { phase: 'decode', percent: 0 };
+        const decodedBuffer = await decodeAudio(file, (ratio) => {
+            const percent = ratio === null ? null : Math.floor(ratio * 100);
+            if (loadingProgress.value?.percent !== percent) {
+                loadingProgress.value = { phase: 'decode', percent };
+            }
+        });
         const actualDurationSec = normalizeDurationSec(decodedBuffer.duration);
 
         // 記録済みの音声長と一致しない場合は、別の音声ファイルを選んでいる
@@ -200,6 +209,10 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
             ? project.audioEventSegments
             : undefined;
 
+        // 検出はサーバー側で進むため割合は出せない。保存済みの検出結果を使うときは一瞬で終わるので切り替えない
+        if (cachedAudioEventSegments === undefined) {
+            loadingProgress.value = { phase: 'detect', percent: null };
+        }
         await loadEditorAudio(file, startAudioFileHandle.value, showSnackbar, {
             decodedBuffer,
             cachedAudioEventSegments,
@@ -221,13 +234,17 @@ export async function startEditorSession(showSnackbar: SnackbarShow): Promise<vo
         }
     } catch (error) {
         console.error('Failed to start editor session:', error);
-        if (shouldShowLocalFileError(error) === true) {
+        // 形式の誤りではなくメモリ不足で展開できなかった場合は、選び直しではなく空きメモリの確保を案内する
+        if (error instanceof AudioBufferAllocationError) {
+            showSnackbar('error', 'この音声を展開するためのメモリを確保できませんでした。ほかのタブやアプリを閉じてから、もう一度開始してください。');
+        } else if (shouldShowLocalFileError(error) === true) {
             showSnackbar('error', '音声ファイルの読み込みに失敗しました。前処理済みの FLAC / WAV / MP3 を選択してください。');
         }
         return;
     } finally {
         // 成功・失敗・途中終了のすべてで開始ボタンを再び操作できる状態へ戻す
         isLoadingProject.value = false;
+        loadingProgress.value = null;
     }
     clearRegionSelection();
     isProjectDirty.value = false;

@@ -1,10 +1,11 @@
-import { Button } from '@heroui/react';
+import { Button, Progress } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useEffect, useRef } from 'react';
 
 import { useSnackbar } from '~/contexts/snackbar';
 import {
     isLoadingProject,
+    loadingProgress,
     isPreprocessDialogOpen,
     isStartDropActive,
     canStartEditor,
@@ -241,23 +242,40 @@ export default function StartScreen() {
                 </div>
 
                 <div className="mt-5 flex items-center justify-between gap-4 rounded-lg bg-app-dark/60 p-3">
-                    <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm">
-                        <span className="font-bold text-app-normal">開始条件</span>
-                        <span className={[
-                            'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1',
-                            startAudioFile.value === null ? 'bg-app-light text-app-placeholder' : 'bg-app-primary/15 text-app-primary',
-                        ].join(' ')}>
-                            <Icon icon={startAudioFile.value === null ? 'solar:close-circle-bold' : 'solar:check-circle-bold'} width={17} />
-                            {startAudioFile.value === null ? '音声未選択' : '音声選択済み'}
-                        </span>
-                        <span className={[
-                            'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1',
-                            startProjectMode.value === 'none' ? 'bg-app-light text-app-placeholder' : 'bg-app-primary/15 text-app-primary',
-                        ].join(' ')}>
-                            <Icon icon={startProjectMode.value === 'none' ? 'solar:close-circle-bold' : 'solar:check-circle-bold'} width={17} />
-                            {startProjectMode.value === 'none' ? 'プロジェクト未選択' : 'プロジェクト選択済み'}
-                        </span>
-                    </div>
+                    {/* 読み込み中は開始条件の代わりに進み具合を出す (長い音声ではデコードと検出に数分かかるため) */}
+                    {isLoadingProject.value === true && loadingProgress.value !== null ? (
+                        <Progress
+                            className="min-w-0 flex-1"
+                            classNames={{ label: 'text-sm', value: 'text-sm' }}
+                            size="sm"
+                            color="primary"
+                            aria-label="読み込みの進み具合"
+                            label={loadingProgress.value.phase === 'decode'
+                                ? '音声を読み込んでいます'
+                                : '発話と歌唱・音楽を検出しています (長い音声では数分かかります)'}
+                            value={loadingProgress.value.percent ?? 0}
+                            isIndeterminate={loadingProgress.value.percent === null}
+                            showValueLabel={loadingProgress.value.percent !== null}
+                        />
+                    ) : (
+                        <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm">
+                            <span className="font-bold text-app-normal">開始条件</span>
+                            <span className={[
+                                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1',
+                                startAudioFile.value === null ? 'bg-app-light text-app-placeholder' : 'bg-app-primary/15 text-app-primary',
+                            ].join(' ')}>
+                                <Icon icon={startAudioFile.value === null ? 'solar:close-circle-bold' : 'solar:check-circle-bold'} width={17} />
+                                {startAudioFile.value === null ? '音声未選択' : '音声選択済み'}
+                            </span>
+                            <span className={[
+                                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1',
+                                startProjectMode.value === 'none' ? 'bg-app-light text-app-placeholder' : 'bg-app-primary/15 text-app-primary',
+                            ].join(' ')}>
+                                <Icon icon={startProjectMode.value === 'none' ? 'solar:close-circle-bold' : 'solar:check-circle-bold'} width={17} />
+                                {startProjectMode.value === 'none' ? 'プロジェクト未選択' : 'プロジェクト選択済み'}
+                            </span>
+                        </div>
+                    )}
                     <Button
                         color="primary"
                         isDisabled={canStartEditor.value === false || isLoadingProject.value === true}

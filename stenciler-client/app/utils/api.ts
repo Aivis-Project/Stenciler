@@ -15,10 +15,11 @@ import {
     regions,
     speakers,
 } from '~/stores/editor';
+import { decodeAudio } from '~/utils/decode';
 import { fileStem } from '~/utils/format';
 import { pushHistory } from '~/utils/history';
 import { castUploadFile, downloadBlob, isSupportedAudioFile } from '~/utils/picker';
-import { decodeAudio, stopPlayback } from '~/utils/playback';
+import { stopPlayback } from '~/utils/playback';
 import { createRegionId } from '~/utils/regions';
 
 import type {
