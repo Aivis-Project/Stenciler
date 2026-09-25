@@ -246,6 +246,13 @@ export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     if (unassignedNote !== '') {
         message += `提案しなかった区間: ${unassignedNote}。手動で囲うと次回の手がかりになります。`;
     }
+    // どの話者とも違う声らしい区間は、捨てずに要確認の枠で提案しているので、聞いて確かめるよう件数を添える
+    // 手動リージョンと重なって追加しなかった提案は画面に出ないので、API の件数ではなく実際に追加した要確認の区間を数える
+    const hasUnknownVoice = (payload.review_counts?.unknown_voice ?? 0) > 0;
+    const unknownVoiceCount = hasUnknownVoice === true ? additions.filter((region) => region.trust === 'low').length : 0;
+    if (unknownVoiceCount > 0) {
+        message += `登録済みのどの話者とも違う声らしい${unknownVoiceCount}区間は赤い枠で表示しています。別の人の声なら削除するか、新しい話者として囲い直してください。`;
+    }
     showSnackbar('success', message);
 }
 

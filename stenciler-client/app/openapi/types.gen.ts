@@ -89,6 +89,13 @@ export type ClusterResponse = {
     unassigned_counts?: {
         [key: string]: number;
     };
+    /**
+     * Review Counts
+     * 提案したが要確認にした区間の理由ごとの件数 (unknown_voice)
+     */
+    review_counts?: {
+        [key: string]: number;
+    };
 };
 
 /**
@@ -233,5 +240,5 @@ export type ClusterApiResponses = {
 export type ClusterApiResponse = ClusterApiResponses[keyof ClusterApiResponses];
 
 export type ClientOptions = {
-    baseURL: `${string}://${string}` | (string & {});
+    baseURL: 'http://localhost:10401' | (string & {});
 };

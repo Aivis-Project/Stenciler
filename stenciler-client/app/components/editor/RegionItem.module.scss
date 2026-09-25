@@ -24,6 +24,12 @@
         border-color: rgb(251 140 0 / 70%);
     }
 
+    /* trust が 'low' (登録済みのどの話者とも違う声かもしれない) の自動提案は、mid の要確認と見分けられるよう赤系の太い枠にする */
+    &--unknown-voice {
+        border-width: 2.5px;
+        border-color: rgb(239 83 80 / 90%);
+    }
+
     /* 選択中は強調表示 (border-style は上書きしないため、選択された自動提案でも破線は残る) */
     &--selected {
         border-color: rgb(var(--color-highlight));

@@ -45,6 +45,8 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
     // trust が 'mid' / 'low' (要確認・拮抗) の場合はさらにボーダー色を警告系にして目立たせる
     const isAutoOrigin = region.origin === 'auto';
     const isLowTrust = isAutoOrigin === true && region.trust !== undefined && region.trust !== 'high';
+    // trust が 'low' の自動提案は、登録済みのどの話者とも違う声かもしれない区間なので、mid の要確認とは別の見た目にする
+    const isUnknownVoice = isAutoOrigin === true && region.trust === 'low';
     const isDragging = useRef(false);
     const dragRoleRef = useRef<'move' | 'resize-left' | 'resize-right' | null>(null);
     const dragStartXRef = useRef(0);
@@ -241,11 +243,14 @@ export default function RegionItem({ region, speakerColor }: RegionItemProps) {
                 aria-label={[
                     `リージョン ${region.startSec.toFixed(2)}秒 - ${region.endSec.toFixed(2)}秒`,
                     activeTag !== null ? `、タグ: ${activeTag.name || '(無名タグ)'}` : '',
+                    isUnknownVoice === true ? '、別の人の声かもしれない自動検出' : '',
                 ].join('')}
+                title={isUnknownVoice === true ? '登録済みのどの話者とも違う声かもしれません。聞いて確かめてください。' : undefined}
                 className={[
                     styles['region'],
                     isAutoOrigin === true ? styles['region--auto'] : '',
                     isLowTrust === true ? styles['region--low-trust'] : '',
+                    isUnknownVoice === true ? styles['region--unknown-voice'] : '',
                     isSelected === true ? styles['region--selected'] : '',
                 ].join(' ')}
                 style={{
