@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 # 自動検出の提案が持つ確信度 (話者割当のスコア margin から決まる 3 段階)
 ## high: 通常の話者クラスタ単位の割当、または分割照合で優勢話者が明確だった断片
 ## mid: 分割照合で境界を引いたが、スコアがやや拮抗していた断片 (要確認)
-## low: 分割照合でも優勢話者が拮抗したまま (同時発話の可能性がある断片)
+## low: アンカーのどの話者にも似ていない声の塊に入った区間 (別の人の声かもしれないので、人が聞いて確かめる)
 RegionTrust = Literal['high', 'mid', 'low']
 
 # 発話検出器が識別する音響イベントの種別
@@ -55,4 +55,10 @@ class ClusterResponse(BaseModel):
     unassigned_counts: Annotated[
         dict[str, int],
         Field(description='提案しなかった区間の理由ごとの件数 (low_margin / below_floor / competitor / no_anchor)'),
+    ] = {}
+    # 提案したが確信度を low に下げて要確認にした発話区間 (断片を含む) の理由ごとの件数
+    ## unknown_voice: アンカーのどの話者にも似ていない声の塊に入った (後から現れたモブや未登録の話者の可能性がある)
+    review_counts: Annotated[
+        dict[str, int],
+        Field(description='提案したが要確認にした区間の理由ごとの件数 (unknown_voice)'),
     ] = {}

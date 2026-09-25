@@ -235,9 +235,14 @@ async def ClusterAPI(
         waveform, sample_rate = _ReadUploadedAudio(audio)
         decision_audio = AudioIO.resample_for_model(waveform, sample_rate)
 
-        proposal = SpeakerAssignment.propose_regions(decision_audio, region_payloads, event_payloads)
+        # 人が検収する前提なので、アンカーのどの話者にも似ていない声は捨てずに要確認として提案する
+        proposal = SpeakerAssignment.propose_regions(
+            decision_audio, region_payloads, event_payloads, should_flag_unknown_voices=True
+        )
         return ClusterResponse(
-            regions_by_speaker=proposal.regions_by_speaker, unassigned_counts=proposal.unassigned_counts
+            regions_by_speaker=proposal.regions_by_speaker,
+            unassigned_counts=proposal.unassigned_counts,
+            review_counts=proposal.review_counts,
         )
     except HTTPException:
         raise

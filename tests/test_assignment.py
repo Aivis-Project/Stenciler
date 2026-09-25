@@ -199,3 +199,22 @@ class TestMergeAdjacentRegions:
 
         # 0〜1 と 1.5〜2 の間には打ち切り範囲、2〜2.5 の間には b のリージョンがあるので、どれも結合しない
         assert [(region.start_sec, region.end_sec) for region in merged['a']] == [(0.0, 1.0), (1.5, 2.0), (2.5, 3.0)]
+
+    def test_keeps_low_trust_region_separate(self) -> None:
+        regions = {
+            'a': [
+                RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.0, trust='high'),
+                RegionPayload(speaker_id='a', start_sec=1.2, end_sec=2.0, trust='low'),
+                RegionPayload(speaker_id='a', start_sec=2.2, end_sec=3.0, trust='low'),
+                RegionPayload(speaker_id='a', start_sec=3.2, end_sec=4.0, trust='mid'),
+            ]
+        }
+
+        merged = SpeakerAssignment.merge_adjacent_regions(regions, blocking_ranges=[])
+
+        # 要確認 (low) の範囲が隣のリージョンへ広がらないよう、low 同士だけを結合する
+        assert [(region.start_sec, region.end_sec, region.trust) for region in merged['a']] == [
+            (0.0, 1.0, 'high'),
+            (1.2, 3.0, 'low'),
+            (3.2, 4.0, 'mid'),
+        ]

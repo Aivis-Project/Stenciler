@@ -103,6 +103,9 @@ class SpeakerProposal:
     regions_by_speaker: dict[str, list[RegionPayload]]
     # 提案しなかった発話区間 (断片を含む) の理由ごとの件数。理由は AssignmentReason に 'competitor' (未登録の話者の塊に入った) を加えたもの
     unassigned_counts: dict[str, int] = field(default_factory=dict)
+    # 提案したが確信度を low に下げて要確認にした発話区間 (断片を含む) の理由ごとの件数
+    # 理由は 'unknown_voice' (アンカーのどの話者にも似ていない声の塊に入った) のみ
+    review_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -225,6 +228,7 @@ class SpeakerAssignment:
         audio_event_segments: list[AudioEventSegment],
         similarity_floor: float = ASSIGN_SIMILARITY_FLOOR,
         competitor_seed_count: int = 0,
+        should_flag_unknown_voices: bool = False,
     ) -> SpeakerProposal:
         """
         話者ごとの自動選択範囲を提案する。
@@ -239,6 +243,7 @@ class SpeakerAssignment:
             audio_event_segments (list[AudioEventSegment]): 音響イベント区間一覧 (発話・歌唱・音楽)
             similarity_floor (float): 割当先アンカー上位 3 件との cosine の平均に課す絶対下限
             competitor_seed_count (int): 手動アンカーのない話者の代わりに置く競合種の数 (0 なら置かない)
+            should_flag_unknown_voices (bool): アンカーのどの話者にも似ていない声の塊に入った区間を、提案したまま確信度 low (要確認) にするか。話者ダイアライゼーションモデルを追加で読み込む
 
         Returns:
             SpeakerProposal: 話者 ID ごとの提案区間と、提案しなかった区間の理由ごとの件数
@@ -289,12 +294,38 @@ class SpeakerAssignment:
             frozenset(result.competitor_seed_indices),
         )
 
+        # 後から現れるモブのように、区間ごとの投票ではアンカーのどれかへ押し込まれる声を、同じ声の塊の単位で見つける
+        # 人が確認する前提の提案なので捨てずに確信度を下げ、検収で見落とさないようにする
+        # voices は本モジュールの定数を使うので、循環 import を避けるため関数内で読み込む
+        from stenciler.speakers.voices import UnknownVoiceDetection, UnknownVoiceMap
+
+        unknown_voice_map: UnknownVoiceMap | None = None
+        if should_flag_unknown_voices is True:
+            unknown_voice_map = UnknownVoiceDetection.detect_unknown_voices(
+                decision_audio,
+                [(segment.start_sec, segment.end_sec) for segment in valid_segments],
+                segment_embeddings,
+                manual_anchors,
+            )
+
         assigned_count = 0
         unassigned_counts: dict[str, int] = {}
+        review_counts: dict[str, int] = {}
         split_segment_count = 0
 
         def count_unassigned(reason: str) -> None:
             unassigned_counts[reason] = unassigned_counts.get(reason, 0) + 1
+
+        def review_trust(
+            start_sec: float, end_sec: float, trust: RegionTrust, own_similarity: float | None = None
+        ) -> RegionTrust:
+            # 未知の声の塊に入った区間は、投票の確信度にかかわらず要確認にする
+            # 谷で分割した断片は、元の区間ではなく断片自身の範囲で判定する (1 つの区間に既知の声と未知の声が並ぶことがある)
+            # 断片の声が他に発話区間を持たないときは、断片自身の類似度で判定する
+            if unknown_voice_map is None or unknown_voice_map.is_unknown(start_sec, end_sec, own_similarity) is False:
+                return trust
+            review_counts['unknown_voice'] = review_counts.get('unknown_voice', 0) + 1
+            return 'low'
 
         for assignment, segment in zip(result.assignments, valid_segments, strict=True):
             # 無音を挟まない話者交代は、区間単位の投票では見えないので谷ベースの分割で先に確かめる
@@ -331,7 +362,12 @@ class SpeakerAssignment:
                             speaker_id=fragment_speaker_id,
                             start_sec=fragment_start_sec,
                             end_sec=fragment_end_sec,
-                            trust=SpeakerAssignment.trust_from_margin(fragment_margin),
+                            trust=review_trust(
+                                fragment_start_sec,
+                                fragment_end_sec,
+                                SpeakerAssignment.trust_from_margin(fragment_margin),
+                                fragment_similarity,
+                            ),
                         )
                     )
                     assigned_count += 1
@@ -349,7 +385,9 @@ class SpeakerAssignment:
                     speaker_id=assignment.speaker_id,
                     start_sec=segment.start_sec,
                     end_sec=segment.end_sec,
-                    trust=SpeakerAssignment.trust_from_margin(assignment.margin),
+                    trust=review_trust(
+                        segment.start_sec, segment.end_sec, SpeakerAssignment.trust_from_margin(assignment.margin)
+                    ),
                 )
             )
             assigned_count += 1
@@ -360,10 +398,14 @@ class SpeakerAssignment:
             f'Cluster completed. speakers: {len(merged_regions_by_speaker)}, '
             f'pseudo_anchors: {sum(len(v) for v in result.pseudo_anchor_indices.values())}, '
             f'competitor_seeds: {len(result.competitor_seed_indices)}, '
-            f'assigned_segments: {assigned_count}, unassigned: {unassigned_counts}, '
+            f'assigned_segments: {assigned_count}, unassigned: {unassigned_counts}, review: {review_counts}, '
             f'split_segments: {split_segment_count}, merged_regions: {merged_count}'
         )
-        return SpeakerProposal(regions_by_speaker=merged_regions_by_speaker, unassigned_counts=unassigned_counts)
+        return SpeakerProposal(
+            regions_by_speaker=merged_regions_by_speaker,
+            unassigned_counts=unassigned_counts,
+            review_counts=review_counts,
+        )
 
     @staticmethod
     def assign(
@@ -541,6 +583,7 @@ class SpeakerAssignment:
 
         検出器が出す区間は残響や語尾の子音、ブレスで細かく途切れやすい一方、ユーザーがアノテーションして書き出す単位はひとまとまりの発話である。
         休止が1秒未満の隣接リージョンは結合するが、その間に別話者のリージョン、発話以外の音響イベント、話者を特定できなかった範囲がある場合は結合しない。
+        確信度 low (要確認) のリージョンとそれ以外のリージョンも、要確認の範囲を保つために結合しない。
 
         Args:
             regions_by_speaker (dict[str, list[RegionPayload]]): 話者 ID ごとの結合前リージョン
@@ -573,7 +616,10 @@ class SpeakerAssignment:
                         range_start_sec < region.start_sec and range_end_sec > previous_region.end_sec
                         for range_start_sec, range_end_sec in speaker_blocking_ranges
                     )
-                    if gap_sec < REGION_MERGE_MAX_GAP_SECONDS and is_blocked is False:
+                    # 確信度 low (未知の声など要確認) の区間とそれ以外の区間は結合しない
+                    # 結合すると要確認の範囲がリージョン全体に広がり、どこを聞き直せばよいか分からなくなる
+                    is_trust_boundary = (previous_region.trust == 'low') != (region.trust == 'low')
+                    if gap_sec < REGION_MERGE_MAX_GAP_SECONDS and is_blocked is False and is_trust_boundary is False:
                         merged_regions[-1] = RegionPayload(
                             speaker_id=speaker_id,
                             start_sec=previous_region.start_sec,

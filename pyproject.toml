@@ -11,6 +11,8 @@ dependencies = [
     "librosa>=0.11.0",
     "python-multipart>=0.0.32",
     "soundfile>=0.13.0",
+    ## Nemotron-3-Diarization の実装はまだリリース版に入っていないので、動作を確認した main のコミットに固定する
+    "transformers @ git+https://github.com/huggingface/transformers@89b6b17574892ec0770551537a3fe69d6886703e",
     "typer>=0.27.1",
     "uvicorn[standard]",
     "uvloop; sys_platform != 'win32'",
