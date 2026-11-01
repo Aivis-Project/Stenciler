@@ -1,4 +1,4 @@
-const e=URL.createObjectURL(new Blob([`// node_modules/@soundtouchjs/core/.dist/AbstractSamplePipe.js
+const e=URL.createObjectURL(new Blob([`// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/AbstractSamplePipe.js
 var AbstractSamplePipe = class {
   /**
    * Input buffer for audio samples.
@@ -68,7 +68,7 @@ var AbstractSamplePipe = class {
   }
 };
 
-// node_modules/@soundtouchjs/core/.dist/CircularSampleBuffer.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/CircularSampleBuffer.js
 var SAMPLES_PER_FRAME = 2;
 var CircularSampleBuffer = class {
   _buffer;
@@ -255,7 +255,7 @@ var CircularSampleBuffer = class {
   }
 };
 
-// node_modules/@soundtouchjs/core/.dist/FifoSampleBuffer.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/FifoSampleBuffer.js
 var BYTES_PER_SAMPLE = 4;
 var SAMPLES_PER_FRAME2 = 2;
 var BYTES_PER_FRAME = BYTES_PER_SAMPLE * SAMPLES_PER_FRAME2;
@@ -466,7 +466,7 @@ var FifoSampleBuffer = class {
   }
 };
 
-// node_modules/@soundtouchjs/core/.dist/SampleBufferAdapter.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/SampleBufferAdapter.js
 var FifoSampleBufferAdapter = class {
   inputBuffer;
   constructor() {
@@ -543,7 +543,7 @@ var CircularSampleBufferAdapter = class {
 var createFifoSampleBufferAdapter = () => new FifoSampleBufferAdapter();
 var createCircularSampleBufferAdapter = () => new CircularSampleBufferAdapter();
 
-// node_modules/@soundtouchjs/interpolation-strategy-lanczos/.dist/index.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/interpolation-strategy-lanczos/.dist/index.js
 var LANCZOS_DEFAULT_PARAMS = {
   zeroCrossings: 4,
   normalize: false
@@ -625,7 +625,7 @@ var lanczosStrategy = {
   applyParams: applyLanczosParams
 };
 
-// node_modules/@soundtouchjs/core/.dist/interpolationStrategyRegistry.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/interpolationStrategyRegistry.js
 var strategyRegistry = /* @__PURE__ */ new Map();
 var activeStrategyId = "lanczos";
 function readStrategySelection(strategy) {
@@ -703,7 +703,7 @@ registerBuiltInInterpolationStrategy({
   baseStrategy: "lanczos"
 });
 
-// node_modules/@soundtouchjs/core/.dist/RateTransposer.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/RateTransposer.js
 var RateTransposer = class extends AbstractSamplePipe {
   /**
    * Current rate factor for transposition.
@@ -984,7 +984,7 @@ var RateTransposer = class extends AbstractSamplePipe {
   }
 };
 
-// node_modules/@soundtouchjs/core/.dist/Stretch.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/Stretch.js
 var FifoStretchBufferAdapter = class {
   buffer;
   fallbackBuffer;
@@ -1628,12 +1628,12 @@ var Stretch = class extends AbstractSamplePipe {
   }
 };
 
-// node_modules/@soundtouchjs/core/.dist/testFloatEqual.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/testFloatEqual.js
 function isFloatDifferent(a, b) {
   return (a > b ? a - b : b - a) > 1e-10;
 }
 
-// node_modules/@soundtouchjs/core/.dist/SoundTouch.js
+// ../../Stenciler/stenciler-client/node_modules/@soundtouchjs/core/.dist/SoundTouch.js
 var SoundTouch = class {
   transposer;
   stretch;
