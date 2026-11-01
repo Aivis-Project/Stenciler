@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from stenciler.schemas import RegionPayload
-from stenciler.speakers.assignment import COMPETITOR_SPEAKER_PREFIX, SpeakerAssignment
+from stenciler.schemas import AudioEventSegment, RegionPayload
+from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, COMPETITOR_SPEAKER_PREFIX, SpeakerAssignment
 from tests.conftest import unit
 
 
@@ -218,3 +218,62 @@ class TestMergeAdjacentRegions:
             (1.2, 3.0, 'low'),
             (3.2, 4.0, 'mid'),
         ]
+
+
+class TestProposeRegionsWithOtherTrack:
+    """「その他」トラック (複数の声をまとめた区分) の範囲を、`SpeakerAssignment.propose_regions()` が1人の話者の手本にしないこと。"""
+
+    def test_other_track_is_not_an_anchor_and_masks_its_segments(
+        self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
+    ) -> None:
+        # ガヤや単独で話すモブをまとめた「その他」トラックが自動検出の要求で種別を失い、1人の話者のアンカーとして投票に入って話者分けを汚していた
+        # 0〜7.5 秒は話者 a、8〜9.5 秒と 10〜11.5 秒は「その他」トラックで囲った別々の声 (b と c)
+        def voice_at(start_sec: float) -> NDArray[np.float32]:
+            if start_sec < 7.9:
+                return speaker_centers['a']
+            return speaker_centers['b'] if start_sec < 9.9 else speaker_centers['c']
+
+        def fake(
+            decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, window_seconds: float = 4.0
+        ) -> NDArray[np.float32]:
+            return voice_at(start_sec)
+
+        def fake_ranges(decision_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            return np.stack([voice_at(start_sec) for start_sec, _end_sec in ranges], axis=0)
+
+        monkeypatch.setattr(SpeakerAssignment, 'extract_embedding', staticmethod(fake))
+        monkeypatch.setattr(SpeakerAssignment, 'embed_ranges', staticmethod(fake_ranges))
+
+        def fake_segments(
+            decision_audio: NDArray[np.float32], segments: list[AudioEventSegment]
+        ) -> NDArray[np.float32]:
+            return np.stack([voice_at(segment.start_sec) for segment in segments], axis=0)
+
+        monkeypatch.setattr(SpeakerAssignment, 'embed_segments', staticmethod(fake_segments))
+
+        segments = [
+            AudioEventSegment(event='speech', start_sec=index * 2.0, end_sec=index * 2.0 + 1.5, confidence=1.0)
+            for index in range(6)
+        ]
+        anchors = [
+            RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.5),
+            RegionPayload(speaker_id='a', start_sec=2.0, end_sec=3.5),
+            RegionPayload(speaker_id='other', start_sec=8.0, end_sec=9.5, speaker_kind='other'),
+            RegionPayload(speaker_id='other', start_sec=10.0, end_sec=11.5, speaker_kind='other'),
+        ]
+
+        proposal = SpeakerAssignment.propose_regions(
+            np.zeros(CLUSTERING_SAMPLE_RATE_HZ * 12, dtype=np.float32), anchors, segments
+        )
+
+        # 「その他」トラックには提案せず、その範囲の発話も既知の話者へ提案しない
+        assert 'other' not in proposal.regions_by_speaker
+        assert [(region.start_sec, region.end_sec) for region in proposal.regions_by_speaker['a']] == [(0.0, 7.5)]
+
+    def test_request_with_only_other_track_has_no_usable_anchor(self) -> None:
+        with pytest.raises(ValueError, match='「その他」以外'):
+            SpeakerAssignment.propose_regions(
+                np.zeros(CLUSTERING_SAMPLE_RATE_HZ * 2, dtype=np.float32),
+                [RegionPayload(speaker_id='other', start_sec=0.0, end_sec=1.5, speaker_kind='other')],
+                [],
+            )

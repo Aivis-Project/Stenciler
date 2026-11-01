@@ -9,6 +9,11 @@ from pydantic import BaseModel, Field
 ## low: アンカーのどの話者にも似ていない声の塊に入った区間 (別の人の声かもしれないので、人が聞いて確かめる)
 RegionTrust = Literal['high', 'mid', 'low']
 
+# 話者トラックの種別
+## normal: 特定の人物に帰属する通常の話者
+## other: 「その他」トラック。ガヤや単独で話すモブなど、個別の話者に分けない複数の声をまとめてマスクする区分で、1人の声の手本 (アンカー) にはしない
+SpeakerKind = Literal['normal', 'other']
+
 # 発話検出器が識別する音響イベントの種別
 ## speech: 発話 / singing: 歌唱 / music: 音楽 (BGM や伴奏)
 ## 発話以外のイベントは、リージョンの結合やゲインの区切りを分ける根拠として使う
@@ -34,6 +39,9 @@ class RegionPayload(BaseModel):
     speaker_id: Annotated[str, Field(min_length=1, description='話者 ID')]
     start_sec: Annotated[float, Field(ge=0.0, allow_inf_nan=False, description='開始時刻')]
     end_sec: Annotated[float, Field(ge=0.0, allow_inf_nan=False, description='終了時刻')]
+    # 選択範囲が属する話者トラックの種別。アンカーとして送信する既存選択範囲で使い、other の範囲は話者の手本にせず、その範囲の発話を提案しない
+    ## 種別を送らない以前のクライアントからの要求は、すべて通常の話者として扱う
+    speaker_kind: Annotated[SpeakerKind, Field(description='話者トラックの種別 (normal / other)')] = 'normal'
     # アンカーとして送信する既存選択範囲では未使用 (値を送らなくても既定で 'high' になる)。
     # 自動検出のレスポンスでのみ意味を持ち、分割照合を経ていない通常提案は 'high' 扱いにする
     ## pyright は Annotated 内の Field(default=...) からは既定値を拾えないため、

@@ -30,6 +30,10 @@ EMBEDDING_BATCH_SIZE = 32
 # 休止がこれ以上あれば別の発話として扱う
 REGION_MERGE_MAX_GAP_SECONDS = 1.0
 
+# 人が「その他」トラックで囲った範囲がこの割合以上を占める発話区間は、自動検出の提案の対象から外す
+# 半分以上が「その他」の声なら、人がその声を個別の話者に分けないと決めた区間であり、既知の話者へ提案すると人の判断を覆す
+OTHER_TRACK_MASK_RATIO = 0.5
+
 # 確信度の低い順を数値で表した対応表
 # 断片を結合したリージョンの確信度は、含まれる断片のうち最も低いものへ合わせる
 REGION_TRUST_RANK: dict[RegionTrust, int] = {'low': 0, 'mid': 1, 'high': 2}
@@ -255,9 +259,18 @@ class SpeakerAssignment:
         # 循環 import を避けるため、谷ベースの分割は関数内で読み込む (boundaries は本モジュールの投票を使う)
         from stenciler.speakers.boundaries import SpeechBoundaries
 
-        manual_anchors = SpeakerAssignment.build_manual_anchors(decision_audio, anchor_regions)
+        # 「その他」トラックの範囲は、ガヤや単独で話すモブなど複数の声をまとめた区分なので、1人の声の手本にしない
+        # 1人の話者のアンカーとして投票に入れると、違う声どうしが1つの話者として既知の話者と競り合い、割当全体を汚す
+        other_ranges = [
+            (region.start_sec, region.end_sec)
+            for region in anchor_regions
+            if region.speaker_kind == 'other' and region.end_sec > region.start_sec
+        ]
+        manual_anchors = SpeakerAssignment.build_manual_anchors(
+            decision_audio, [region for region in anchor_regions if region.speaker_kind != 'other']
+        )
         if len(manual_anchors) == 0:
-            raise ValueError('自動検出に使える選択範囲がありません。')
+            raise ValueError('自動検出に使える選択範囲がありません。「その他」以外の話者の範囲を囲ってください。')
 
         regions_by_speaker: dict[str, list[RegionPayload]] = {speaker_id: [] for speaker_id in manual_anchors}
 
@@ -269,15 +282,29 @@ class SpeakerAssignment:
             for segment in audio_event_segments
             if segment.event == 'speech' and segment.end_sec > segment.start_sec and segment.start_sec < audio_seconds
         ]
+        # 人が「その他」トラックで囲った範囲が大半を占める発話区間は、人が個別の話者に分けないと決めた声なので、既知の話者へ提案しない
+        valid_segments = [
+            segment
+            for segment in valid_segments
+            if sum(
+                max(0.0, min(end_sec, segment.end_sec) - max(start_sec, segment.start_sec))
+                for start_sec, end_sec in other_ranges
+            )
+            < (segment.end_sec - segment.start_sec) * OTHER_TRACK_MASK_RATIO
+        ]
         if len(valid_segments) == 0:
             logging.info('Cluster skipped. No valid speech segments.')
             return SpeakerProposal(regions_by_speaker=regions_by_speaker)
 
         # 発話以外のイベントは、隣接リージョンの結合を打ち切る根拠として使う (原音の上では別の場面だから)
+        # 「その他」トラックの範囲も、間に別の声があるので結合を打ち切る
         blocking_ranges: list[tuple[float, float]] = [
-            (segment.start_sec, segment.end_sec)
-            for segment in audio_event_segments
-            if segment.event != 'speech' and segment.end_sec > segment.start_sec
+            *(
+                (segment.start_sec, segment.end_sec)
+                for segment in audio_event_segments
+                if segment.event != 'speech' and segment.end_sec > segment.start_sec
+            ),
+            *other_ranges,
         ]
 
         segment_embeddings = SpeakerAssignment.embed_segments(decision_audio, valid_segments)
