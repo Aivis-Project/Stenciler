@@ -261,11 +261,17 @@ class SpeakerAssignment:
 
         # 「その他」トラックの範囲は、ガヤや単独で話すモブなど複数の声をまとめた区分なので、1人の声の手本にしない
         # 1人の話者のアンカーとして投票に入れると、違う声どうしが1つの話者として既知の話者と競り合い、割当全体を汚す
-        other_ranges = [
+        # 「その他」トラックは複数あってよく、範囲が重なることもあるので、重なりを1つにまとめてから使う (同じ時間を二重に数えない)
+        other_ranges: list[tuple[float, float]] = []
+        for start_sec, end_sec in sorted(
             (region.start_sec, region.end_sec)
             for region in anchor_regions
             if region.speaker_kind == 'other' and region.end_sec > region.start_sec
-        ]
+        ):
+            if len(other_ranges) > 0 and start_sec <= other_ranges[-1][1]:
+                other_ranges[-1] = (other_ranges[-1][0], max(other_ranges[-1][1], end_sec))
+            else:
+                other_ranges.append((start_sec, end_sec))
         manual_anchors = SpeakerAssignment.build_manual_anchors(
             decision_audio, [region for region in anchor_regions if region.speaker_kind != 'other']
         )
