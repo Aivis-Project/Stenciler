@@ -58,7 +58,8 @@ export const preprocessApi = <ThrowOnError extends boolean = true>(options: Opti
 /**
  * 話者ごとの自動選択範囲を提案する
  * **話者ごとの自動選択範囲を提案します。**<br>
- * 各話者に最低1つの手動選択範囲 (アンカー) を指定し、音響イベント区間とあわせて送信してください。
+ * 各話者に最低1つの手動選択範囲 (アンカー) を指定し、音響イベント区間とあわせて送信してください。<br>
+ * 「その他」トラック (ガヤや単独で話すモブなど、複数の声をまとめた区分) の範囲は `speaker_kind` を `other` にして送ってください。アンカーにはならず、その範囲が半分以上を占める発話区間は提案せず、その範囲をまたぐ同じ話者の結合も打ち切ります。`speaker_kind` を省いた範囲は `normal` (1人の話者のアンカー) として扱います。
  */
 export const clusterApi = <ThrowOnError extends boolean = true>(options: Options<ClusterApiData, ThrowOnError>) => {
     return (options.client ?? _heyApiClient).post<ClusterApiResponses, ClusterApiErrors, ThrowOnError>({

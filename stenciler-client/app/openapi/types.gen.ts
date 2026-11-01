@@ -38,7 +38,7 @@ export type Body_ClusterAPI = {
     audio: string;
     /**
      * Regions
-     * 既存選択範囲 JSON (手動リージョンのみ、アンカー用)
+     * 既存選択範囲 JSON (手動リージョンのみ)。各要素の speaker_kind が normal ならアンカー、other なら提案のマスクとして使う
      */
     regions: string;
     /**
