@@ -120,14 +120,16 @@ export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     if (file === null || isClustering.value === true) {
         return;
     }
+    // 「その他」トラックは複数の声をまとめた区分で、話者の手本 (アンカー) にならないので、手動範囲の数には数えない
+    const kindBySpeakerId = new Map(speakers.value.map((speaker) => [speaker.id, speaker.kind]));
     const manualCountBySpeaker = new Map<string, number>();
     for (const region of regions.value) {
-        if (region.origin === 'manual') {
+        if (region.origin === 'manual' && kindBySpeakerId.get(region.speakerId) !== 'other') {
             manualCountBySpeaker.set(region.speakerId, (manualCountBySpeaker.get(region.speakerId) ?? 0) + 1);
         }
     }
     if (manualCountBySpeaker.size === 0) {
-        showSnackbar('warning', '自動検出には、いずれかの話者で手動で囲った範囲が少なくとも1つ必要です。');
+        showSnackbar('warning', '自動検出には、「その他」以外のいずれかの話者で手動で囲った範囲が少なくとも1つ必要です。');
         return;
     }
     // アンカーが 1 件だけの話者は、その 1 件が典型的な声でないときに割当全体が崩れることがあるため、実行はするが 2 件以上を促す
@@ -157,6 +159,8 @@ export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
                             speaker_id: region.speakerId,
                             start_sec: region.startSec,
                             end_sec: region.endSec,
+                            // 「その他」トラックの範囲は、サーバーが話者の手本にせず、その範囲の発話を提案しない
+                            speaker_kind: kindBySpeakerId.get(region.speakerId) ?? 'normal',
                         })),
                 ),
                 audio_event_segments: JSON.stringify(audioEventSegments.value.map((segment) => ({

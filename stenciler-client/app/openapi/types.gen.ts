@@ -129,6 +129,11 @@ export type RegionPayload = {
      */
     end_sec: number;
     /**
+     * Speaker Kind
+     * 話者トラックの種別 (normal / other)
+     */
+    speaker_kind?: 'normal' | 'other';
+    /**
      * Trust
      * 話者割当の確信度 (high / mid / low)
      */
