@@ -71,5 +71,7 @@ class ClusterResponse(BaseModel):
     ## continuity: 票では決めきれなかったが、両隣が同じ話者の発話に挟まれていたので、その話者の文の一部として確信度 mid で提案した
     review_counts: Annotated[
         dict[str, int],
-        Field(description='提案したが要確認にした区間の理由ごとの件数 (unknown_voice / uncertain_speaker / continuity)'),
+        Field(
+            description='提案したが要確認にした区間の理由ごとの件数 (unknown_voice / uncertain_speaker / continuity)'
+        ),
     ] = {}

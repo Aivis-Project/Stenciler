@@ -30,6 +30,9 @@ VALLEY_PROBE_SECONDS = 1.5
 VALLEY_MAX_SAME_SPEAKER_COSINE = 0.35
 # 谷の前後の片それぞれの投票 margin がこれ以上のときだけ分割する (区間の割当と同じ基準)
 VALLEY_MIN_PIECE_MARGIN = 0.30
+# これより短い断片は、票の差が小さければ境目を置かずに隣の長い断片へ含める (秒)
+# 谷で分けた 1 秒未満の断片で票の差が小さいものは、断片自身の話者より隣の長い断片の話者であることのほうがずっと多い
+VALLEY_SHORT_PIECE_SECONDS = 1.0
 # 1つの区間で試す谷の上限。長い区間で谷が多すぎるときは深い順にこの数まで見る
 VALLEY_MAX_CANDIDATES = 12
 
@@ -164,4 +167,38 @@ class SpeechBoundaries:
         for (fragment_start_sec, fragment_end_sec), embedding in zip(fragment_ranges, fragment_embeddings, strict=True):
             speaker_id, margin, top_similarity = pool.vote(embedding, exclude_segment_index)
             fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin, top_similarity))
+
+        # 短い断片で票の差が小さいものは、境目を置かずに隣の長い断片へ含め、含めた断片を改めて投票にかける
+        # 短い断片は埋め込みが安定せず、語尾や語頭の息で別の話者の票を集めやすい。票の差が大きい (確信度 high の) 断片は、短い相槌の交代として残す
+        # assignment.py が boundaries.py を読み込むので、循環を避けて関数内で読み込む
+        from stenciler.speakers.assignment import ASSIGN_TRUST_HIGH_MARGIN
+
+        while len(fragments) > 1:
+            candidates: list[tuple[float, int, int]] = []
+            for index, (fragment_start_sec, fragment_end_sec, speaker_id, margin, _similarity) in enumerate(fragments):
+                duration_sec = fragment_end_sec - fragment_start_sec
+                if duration_sec >= VALLEY_SHORT_PIECE_SECONDS or margin >= ASSIGN_TRUST_HIGH_MARGIN:
+                    continue
+                neighbor_indexes = [neighbor for neighbor in (index - 1, index + 1) if 0 <= neighbor < len(fragments)]
+                neighbor_index = max(
+                    neighbor_indexes, key=lambda neighbor: fragments[neighbor][1] - fragments[neighbor][0]
+                )
+                neighbor = fragments[neighbor_index]
+                if neighbor[1] - neighbor[0] <= duration_sec or neighbor[2] == speaker_id:
+                    continue
+                candidates.append((margin, index, neighbor_index))
+            if len(candidates) == 0:
+                break
+            # 最も票の差が小さい断片から1つずつ含める (含めた結果で隣の断片の話者と票が変わるため)
+            _margin, index, neighbor_index = min(candidates)
+            merged_start_sec = min(fragments[index][0], fragments[neighbor_index][0])
+            merged_end_sec = max(fragments[index][1], fragments[neighbor_index][1])
+            merged_embedding = SpeakerAssignment.embed_ranges(decision_audio, [(merged_start_sec, merged_end_sec)])[0]
+            speaker_id, margin, top_similarity = pool.vote(merged_embedding, exclude_segment_index)
+            first_index = min(index, neighbor_index)
+            fragments[first_index : first_index + 2] = [
+                (merged_start_sec, merged_end_sec, speaker_id, margin, top_similarity)
+            ]
+        if len(fragments) < 2:
+            return []
         return fragments

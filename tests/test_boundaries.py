@@ -145,3 +145,44 @@ class TestSplitAtValleys:
         # 片の最小長は照合に使う片の長さより短く、谷の間隔は片の最小長以下でなければ候補が成立しない
         assert boundaries.VALLEY_MIN_PIECE_SECONDS <= boundaries.VALLEY_PROBE_SECONDS
         assert boundaries.VALLEY_MIN_SPACING_SECONDS <= boundaries.VALLEY_MIN_PIECE_SECONDS
+
+
+class TestShortLowMarginPiece:
+    """
+    谷で分けた 1 秒未満の断片の票の差が小さければ、境目を置かずに隣の長い断片へ含める。
+    文末の短い言葉が票の差の小さいまま別の話者の断片に分けられ、その話者の隣の発話へつながってしまう誤りを防ぐ。
+    """
+
+    @staticmethod
+    def install(monkeypatch: pytest.MonkeyPatch, tail_vector: NDArray[np.float32]) -> None:
+        # 3.15 秒より前は話者 a、後は tail_vector を返す偽の埋め込み
+        def fake(
+            decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, window_seconds: float = 4.0
+        ) -> NDArray[np.float32]:
+            return np.eye(32, dtype=np.float32)[0] if (start_sec + end_sec) / 2 < 3.15 else tail_vector
+
+        def fake_ranges(decision_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            return np.stack([fake(decision_audio, start_sec, end_sec) for start_sec, end_sec in ranges], axis=0)
+
+        monkeypatch.setattr(SpeakerAssignment, 'extract_embedding', staticmethod(fake))
+        monkeypatch.setattr(SpeakerAssignment, 'embed_ranges', staticmethod(fake_ranges))
+
+    @staticmethod
+    def split(tone: Tone) -> list[tuple[float, float, str | None, float, float]]:
+        # 話者 a の 3 秒の後に 0.3 秒の休止を挟み、0.7 秒の短い断片が続く区間
+        audio = np.concatenate([tone(3.0, 0.5), tone(0.3, 0.005), tone(0.7, 0.5)])
+        identity = np.eye(32, dtype=np.float32)
+        pool = AnchorPool(np.zeros((0, 32), dtype=np.float32), {'a': [identity[0]], 'b': [identity[1]]}, {})
+        return SpeechBoundaries.split_at_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ, pool)
+
+    def test_absorbs_short_piece_with_small_margin(self, tone: Tone, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 断片は b に 0.5・a に 0.3 似ていて、票の差は 0.4 (分割の下限 0.30 以上・確信度 high の 0.50 未満)
+        self.install(monkeypatch, unit(np.array([0.3, 0.5, 0.81, *([0.0] * 29)])))
+
+        assert self.split(tone) == []
+
+    def test_keeps_short_piece_with_large_margin(self, tone: Tone, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 票の差が大きい短い断片は、短い相槌の交代として分けたまま残す
+        self.install(monkeypatch, unit(np.array([0.1, 0.6, 0.79, *([0.0] * 29)])))
+
+        assert [fragment[2] for fragment in self.split(tone)] == ['a', 'b']
