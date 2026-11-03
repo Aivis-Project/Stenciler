@@ -117,7 +117,7 @@ const UNASSIGNED_REASON_LABELS: Record<string, string> = {
  */
 /**
  * 区間から、重なる範囲を取り除いた残りの区間を返す。
- * 取り除いた後に残る、ごく短い (検出器の最小の長さ未満の) 切れ端は提案にしない。
+ * 取り除いた後に残る、ごく短い (検出器の最小の長さ未満の) 切れ端は提案にしない。重なる範囲が無い区間は、長さにかかわらずそのまま返す。
  * @param startSec 区間の開始秒
  * @param endSec 区間の終了秒
  * @param ranges 取り除く範囲 (開始秒・終了秒)
@@ -125,6 +125,10 @@ const UNASSIGNED_REASON_LABELS: Record<string, string> = {
  */
 function subtractRanges(startSec: number, endSec: number, ranges: (readonly [number, number])[]): [number, number][] {
     const MIN_PIECE_SECONDS = 0.12;
+    // 重なる範囲が無い区間は取り除きが起きないので、長さにかかわらずそのまま返す
+    if (ranges.every(([rangeStartSec, rangeEndSec]) => rangeEndSec <= startSec || rangeStartSec >= endSec)) {
+        return [[startSec, endSec]];
+    }
     let pieces: [number, number][] = [[startSec, endSec]];
     for (const [rangeStartSec, rangeEndSec] of ranges) {
         pieces = pieces.flatMap(([pieceStartSec, pieceEndSec]): [number, number][] => {
