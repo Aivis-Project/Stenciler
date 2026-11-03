@@ -449,20 +449,29 @@ class SpeakerAssignment:
             )
             assigned_count += 1
 
-        # 決めきれなかった区間のうち、両隣が同じ話者の発話に挟まれたものは、その話者の文の一部として引き取る
+        # 票が拮抗した区間のうち、両隣が同じ話者の発話に挟まれたものは、その話者の文の一部として引き取る
         # 引き取った区間は投票では決まっていないので要確認 (mid) にし、両隣の発話と結合して文を途中で割らない
-        continuity_speaker_ids = SpeakerAssignment.resolve_by_continuity(
+        # 文脈で決め直すのは票が拮抗した区間だけにする。どの話者にも似ていない区間は別の人の声である根拠があるので、隣の話者へ寄せず、判定の邪魔をする範囲として渡す
+        tied_segments = [segment for segment in pending_segments if segment[3] == 'low_margin']
+        resolved_by_continuity = SpeakerAssignment.resolve_by_continuity(
             [
                 (region.start_sec, region.end_sec, speaker_id)
                 for speaker_id, speaker_regions in regions_by_speaker.items()
                 for region in speaker_regions
             ],
-            [(start_sec, end_sec) for start_sec, end_sec, _speaker_id, _reason in pending_segments],
-            blocking_ranges,
+            [(start_sec, end_sec) for start_sec, end_sec, _speaker_id, _reason in tied_segments],
+            [
+                *blocking_ranges,
+                *(
+                    (start_sec, end_sec)
+                    for start_sec, end_sec, _speaker_id, reason in pending_segments
+                    if reason != 'low_margin'
+                ),
+            ],
         )
-        for (start_sec, end_sec, best_speaker_id, reason), continuity_speaker_id in zip(
-            pending_segments, continuity_speaker_ids, strict=True
-        ):
+        continuity_by_segment = dict(zip(tied_segments, resolved_by_continuity, strict=True))
+        for start_sec, end_sec, best_speaker_id, reason in pending_segments:
+            continuity_speaker_id = continuity_by_segment.get((start_sec, end_sec, best_speaker_id, reason))
             if continuity_speaker_id is not None:
                 regions_by_speaker[continuity_speaker_id].append(
                     RegionPayload(speaker_id=continuity_speaker_id, start_sec=start_sec, end_sec=end_sec, trust='mid')
