@@ -250,12 +250,18 @@ export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     if (unassignedNote !== '') {
         message += `提案しなかった区間: ${unassignedNote}。手動で囲うと次回の手がかりになります。`;
     }
-    // どの話者とも違う声らしい区間は、捨てずに要確認の枠で提案しているので、聞いて確かめるよう件数を添える
+    // どの話者とも違う声らしい区間と、話者を決めきれなかった区間は、捨てずに要確認の枠で提案しているので、聞いて確かめるよう件数を添える
     // 手動リージョンと重なって追加しなかった提案は画面に出ないので、API の件数ではなく実際に追加した要確認の区間を数える
-    const hasUnknownVoice = (payload.review_counts?.unknown_voice ?? 0) > 0;
-    const unknownVoiceCount = hasUnknownVoice === true ? additions.filter((region) => region.trust === 'low').length : 0;
-    if (unknownVoiceCount > 0) {
-        message += `登録済みのどの話者とも違う声らしい${unknownVoiceCount}区間は赤い枠で表示しています。別の人の声なら削除するか、新しい話者として囲い直してください。`;
+    const reviewCounts = payload.review_counts ?? {};
+    const hasLowTrustReason = (reviewCounts.unknown_voice ?? 0) > 0 || (reviewCounts.uncertain_speaker ?? 0) > 0;
+    const lowTrustCount = hasLowTrustReason === true ? additions.filter((region) => region.trust === 'low').length : 0;
+    if (lowTrustCount > 0) {
+        message += `話者を決めきれなかった区間や、登録済みのどの話者とも違う声らしい区間の${lowTrustCount}区間は、赤い枠で表示しています。聞いて正しい話者へ移すか、別の人の声なら削除するか新しい話者として囲い直してください。`;
+    }
+    // 話者を決めきれなかったが前後と同じ話者の文の途中にあった区間は、その話者の発話につないでいることを伝える
+    const continuityCount = reviewCounts.continuity ?? 0;
+    if (continuityCount > 0) {
+        message += `前後と同じ話者の文の途中にあった${continuityCount}区間は、その話者の発話につないでいます。`;
     }
     showSnackbar('success', message);
 }

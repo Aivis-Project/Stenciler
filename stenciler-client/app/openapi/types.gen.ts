@@ -91,7 +91,7 @@ export type ClusterResponse = {
     };
     /**
      * Review Counts
-     * 提案したが要確認にした区間の理由ごとの件数 (unknown_voice)
+     * 提案したが要確認にした区間の理由ごとの件数 (unknown_voice / uncertain_speaker / continuity)
      */
     review_counts?: {
         [key: string]: number;
