@@ -353,8 +353,8 @@ class SpeakerAssignment:
         unassigned_counts: dict[str, int] = {}
         review_counts: dict[str, int] = {}
         split_segment_count = 0
-        # 話者を決めきれなかった区間 (開始秒・終了秒・最も票を集めた話者・理由)。全区間を割り当てた後に、前後の文脈で決め直す
-        pending_segments: list[tuple[float, float, str | None, str]] = []
+        # 話者を決めきれなかった区間 (開始秒・終了秒・最も票を集めた話者・理由・最も票を集めた話者との類似度)。全区間を割り当てた後に、前後の文脈で決め直す
+        pending_segments: list[tuple[float, float, str | None, str, float]] = []
 
         def count_unassigned(reason: str) -> None:
             unassigned_counts[reason] = unassigned_counts.get(reason, 0) + 1
@@ -402,8 +402,15 @@ class SpeakerAssignment:
                         continue
                     if fragment_reason is not None:
                         # 票が拮抗した断片とどの話者にも似ていない断片は、全区間の割当の後に前後の文脈で決め直す
+                        # 票の差は類似度の下限より先に判定されるので、下限に届かない断片は票が拮抗していても「どの話者にも似ていない」として扱う
                         pending_segments.append(
-                            (fragment_start_sec, fragment_end_sec, fragment_speaker_id, fragment_reason)
+                            (
+                                fragment_start_sec,
+                                fragment_end_sec,
+                                fragment_speaker_id,
+                                'below_floor' if fragment_similarity < similarity_floor else fragment_reason,
+                                fragment_similarity,
+                            )
                         )
                         continue
                     regions_by_speaker[fragment_speaker_id].append(
@@ -425,10 +432,24 @@ class SpeakerAssignment:
             if assignment.speaker_id is None and assignment.reason in ('low_margin', 'below_floor'):
                 # 票が拮抗した区間とどの話者にも似ていない区間は、全区間の割当の後に前後の文脈で決め直す
                 # 文脈でも決まらなければ、最も票を集めた話者へ要確認として提案するので、その話者を投票で求めておく
-                best_speaker_id, _margin, _similarity = pool.vote(
+                best_speaker_id, _margin, best_similarity = pool.vote(
                     segment_embeddings[assignment.segment_index], assignment.segment_index
                 )
-                pending_segments.append((segment.start_sec, segment.end_sec, best_speaker_id, assignment.reason))
+                # 最も票を集めたのが競合種 (未登録の話者の塊) なら、別の人の声なので既知の話者へ寄せず、提案もしない
+                if best_speaker_id is not None and best_speaker_id in result.competitor_speaker_ids:
+                    blocking_ranges.append((segment.start_sec, segment.end_sec))
+                    count_unassigned('competitor')
+                    continue
+                # 票の差は類似度の下限より先に判定されるので、下限に届かない区間は票が拮抗していても「どの話者にも似ていない」として扱う
+                pending_segments.append(
+                    (
+                        segment.start_sec,
+                        segment.end_sec,
+                        best_speaker_id,
+                        'below_floor' if assignment.top_similarity < similarity_floor else assignment.reason,
+                        best_similarity,
+                    )
+                )
                 continue
             if assignment.speaker_id is None or assignment.speaker_id in result.competitor_speaker_ids:
                 # アンカーの無い区間と競合種 (未登録の話者の塊) に入った区間は提案しない。
@@ -452,26 +473,30 @@ class SpeakerAssignment:
         # 票が拮抗した区間のうち、両隣が同じ話者の発話に挟まれたものは、その話者の文の一部として引き取る
         # 引き取った区間は投票では決まっていないので要確認 (mid) にし、両隣の発話と結合して文を途中で割らない
         # 文脈で決め直すのは票が拮抗した区間だけにする。どの話者にも似ていない区間は別の人の声である根拠があるので、隣の話者へ寄せず、判定の邪魔をする範囲として渡す
-        tied_segments = [segment for segment in pending_segments if segment[3] == 'low_margin']
+        # 後から現れたモブのように、同じ声の塊がどの話者にも似ていない区間も、別の人の声である根拠があるので寄せない
+        tied_segments = [
+            segment
+            for segment in pending_segments
+            if segment[3] == 'low_margin'
+            and (unknown_voice_map is None or unknown_voice_map.is_unknown(segment[0], segment[1], segment[4]) is False)
+        ]
+        tied_segment_set = set(tied_segments)
         resolved_by_continuity = SpeakerAssignment.resolve_by_continuity(
             [
                 (region.start_sec, region.end_sec, speaker_id)
                 for speaker_id, speaker_regions in regions_by_speaker.items()
                 for region in speaker_regions
             ],
-            [(start_sec, end_sec) for start_sec, end_sec, _speaker_id, _reason in tied_segments],
+            [(segment[0], segment[1]) for segment in tied_segments],
             [
                 *blocking_ranges,
-                *(
-                    (start_sec, end_sec)
-                    for start_sec, end_sec, _speaker_id, reason in pending_segments
-                    if reason != 'low_margin'
-                ),
+                *((segment[0], segment[1]) for segment in pending_segments if segment not in tied_segment_set),
             ],
         )
         continuity_by_segment = dict(zip(tied_segments, resolved_by_continuity, strict=True))
-        for start_sec, end_sec, best_speaker_id, reason in pending_segments:
-            continuity_speaker_id = continuity_by_segment.get((start_sec, end_sec, best_speaker_id, reason))
+        for segment in pending_segments:
+            start_sec, end_sec, best_speaker_id, reason, best_similarity = segment
+            continuity_speaker_id = continuity_by_segment.get(segment)
             if continuity_speaker_id is not None:
                 regions_by_speaker[continuity_speaker_id].append(
                     RegionPayload(speaker_id=continuity_speaker_id, start_sec=start_sec, end_sec=end_sec, trust='mid')
@@ -488,7 +513,12 @@ class SpeakerAssignment:
                 regions_by_speaker[best_speaker_id].append(
                     RegionPayload(speaker_id=best_speaker_id, start_sec=start_sec, end_sec=end_sec, trust='low')
                 )
-                review_counts['uncertain_speaker'] = review_counts.get('uncertain_speaker', 0) + 1
+                # 未知の声の塊に入った区間は、未知の声として数えて通知の文言を合わせる
+                is_unknown_voice = unknown_voice_map is not None and unknown_voice_map.is_unknown(
+                    start_sec, end_sec, best_similarity
+                )
+                review_reason = 'unknown_voice' if is_unknown_voice is True else 'uncertain_speaker'
+                review_counts[review_reason] = review_counts.get(review_reason, 0) + 1
                 continue
             blocking_ranges.append((start_sec, end_sec))
             count_unassigned(reason)

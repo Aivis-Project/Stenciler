@@ -60,7 +60,7 @@ class ClusterResponse(BaseModel):
     ]
     # 提案しなかった発話区間 (断片を含む) の理由ごとの件数
     ## low_margin: 票が拮抗した / below_floor: どの話者のアンカーにも似ていない / competitor: 未登録の話者の塊に入った / no_anchor: 投票の相手がいなかった
-    ## low_margin と below_floor は、要確認として提案する設定を無効にしたときだけ数える
+    ## low_margin と below_floor は、要確認として提案する設定を無効にしたときだけ数える (票が拮抗して最も票を集めたのが競合種の区間は competitor として数える)
     unassigned_counts: Annotated[
         dict[str, int],
         Field(description='提案しなかった区間の理由ごとの件数 (low_margin / below_floor / competitor / no_anchor)'),

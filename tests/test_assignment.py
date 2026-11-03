@@ -412,3 +412,56 @@ class TestProposeRegionsWithUncertainSegments:
         # 無効にすると、従来どおり提案しない
         regions = self.propose(monkeypatch, voices, anchors, should_propose_uncertain_segments=False)
         assert all(region[2] != 'low' for speaker_regions in regions.values() for region in speaker_regions)
+
+    def test_uncertain_fragment_below_similarity_floor_does_not_join_the_sentence(
+        self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
+    ) -> None:
+        # 票の差は類似度の下限より先に判定されるので、どの話者にも似ていない声も票が拮抗した区間になる。その声を文脈で隣の話者へ寄せない
+        far_middle = unit((speaker_centers['a'] + speaker_centers['b'] + 4.0 * speaker_centers['c']).astype(np.float64))
+        voices = [
+            (0.0, 1.5, speaker_centers['a']),
+            (1.8, 2.4, far_middle),
+            (2.7, 4.2, speaker_centers['a']),
+            (8.0, 9.5, speaker_centers['b']),
+        ]
+        anchors = [
+            RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.5),
+            RegionPayload(speaker_id='a', start_sec=2.7, end_sec=4.2),
+            RegionPayload(speaker_id='b', start_sec=8.0, end_sec=9.5),
+        ]
+
+        def voice_at(start_sec: float) -> NDArray[np.float32]:
+            return next(
+                voice
+                for voice_start_sec, voice_end_sec, voice in voices
+                if voice_start_sec <= start_sec < voice_end_sec
+            )
+
+        monkeypatch.setattr(
+            SpeakerAssignment,
+            'extract_embedding',
+            staticmethod(lambda _audio, start_sec, _end_sec, window_seconds=4.0: voice_at(start_sec)),
+        )
+        monkeypatch.setattr(
+            SpeakerAssignment,
+            'embed_segments',
+            staticmethod(
+                lambda _audio, segments: np.stack([voice_at(segment.start_sec) for segment in segments], axis=0)
+            ),
+        )
+        proposal = SpeakerAssignment.propose_regions(
+            np.zeros(CLUSTERING_SAMPLE_RATE_HZ * 10, dtype=np.float32),
+            anchors,
+            [
+                AudioEventSegment(event='speech', start_sec=start, end_sec=end, confidence=1.0)
+                for start, end, _voice in voices
+            ],
+            similarity_floor=0.4,
+            should_propose_uncertain_segments=False,
+        )
+
+        assert [(region.start_sec, region.end_sec) for region in proposal.regions_by_speaker['a']] == [
+            (0.0, 1.5),
+            (2.7, 4.2),
+        ]
+        assert proposal.review_counts.get('continuity', 0) == 0
