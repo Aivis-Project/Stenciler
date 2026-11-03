@@ -180,11 +180,14 @@ class SpeechBoundaries:
                 if duration_sec >= VALLEY_SHORT_PIECE_SECONDS or margin >= ASSIGN_TRUST_HIGH_MARGIN:
                     continue
                 neighbor_indexes = [neighbor for neighbor in (index - 1, index + 1) if 0 <= neighbor < len(fragments)]
+                # 隣のどちらかが同じ話者なら、その話者の文の続きなので、別の話者の断片へは含めない
+                if any(fragments[neighbor][2] == speaker_id for neighbor in neighbor_indexes):
+                    continue
                 neighbor_index = max(
                     neighbor_indexes, key=lambda neighbor: fragments[neighbor][1] - fragments[neighbor][0]
                 )
                 neighbor = fragments[neighbor_index]
-                if neighbor[1] - neighbor[0] <= duration_sec or neighbor[2] == speaker_id:
+                if neighbor[1] - neighbor[0] <= duration_sec:
                     continue
                 candidates.append((margin, index, neighbor_index))
             if len(candidates) == 0:
