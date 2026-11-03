@@ -437,18 +437,18 @@ class TestProposeRegionsWithUncertainSegments:
                 if voice_start_sec <= start_sec < voice_end_sec
             )
 
-        monkeypatch.setattr(
-            SpeakerAssignment,
-            'extract_embedding',
-            staticmethod(lambda _audio, start_sec, _end_sec, window_seconds=4.0: voice_at(start_sec)),
-        )
-        monkeypatch.setattr(
-            SpeakerAssignment,
-            'embed_segments',
-            staticmethod(
-                lambda _audio, segments: np.stack([voice_at(segment.start_sec) for segment in segments], axis=0)
-            ),
-        )
+        def fake(
+            decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, window_seconds: float = 4.0
+        ) -> NDArray[np.float32]:
+            return voice_at(start_sec)
+
+        def fake_segments(
+            decision_audio: NDArray[np.float32], segments: list[AudioEventSegment]
+        ) -> NDArray[np.float32]:
+            return np.stack([voice_at(segment.start_sec) for segment in segments], axis=0)
+
+        monkeypatch.setattr(SpeakerAssignment, 'extract_embedding', staticmethod(fake))
+        monkeypatch.setattr(SpeakerAssignment, 'embed_segments', staticmethod(fake_segments))
         proposal = SpeakerAssignment.propose_regions(
             np.zeros(CLUSTERING_SAMPLE_RATE_HZ * 10, dtype=np.float32),
             anchors,
