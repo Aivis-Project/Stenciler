@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal
@@ -481,23 +480,32 @@ class SpeakerAssignment:
             and (unknown_voice_map is None or unknown_voice_map.is_unknown(segment[0], segment[1], segment[4]) is False)
         ]
         tied_segment_set = set(tied_segments)
+        # 未知の声として確信度 low にした区間は、話者が確定していないので文脈の根拠にせず、判定を打ち切る範囲にする
         resolved_by_continuity = SpeakerAssignment.resolve_by_continuity(
             [
                 (region.start_sec, region.end_sec, speaker_id)
                 for speaker_id, speaker_regions in regions_by_speaker.items()
                 for region in speaker_regions
+                if region.trust != 'low'
             ],
             [(segment[0], segment[1]) for segment in tied_segments],
             [
                 *blocking_ranges,
                 *((segment[0], segment[1]) for segment in pending_segments if segment not in tied_segment_set),
+                *(
+                    (region.start_sec, region.end_sec)
+                    for speaker_regions in regions_by_speaker.values()
+                    for region in speaker_regions
+                    if region.trust == 'low'
+                ),
             ],
         )
         continuity_by_segment = dict(zip(tied_segments, resolved_by_continuity, strict=True))
         for segment in pending_segments:
             start_sec, end_sec, best_speaker_id, reason, best_similarity = segment
             continuity_speaker_id = continuity_by_segment.get(segment)
-            if continuity_speaker_id is not None:
+            # 寄せる先は、票が拮抗したうちの最も票を集めた話者に限る。両隣の話者が拮抗した候補に入っていなければ、別の人の声である
+            if continuity_speaker_id is not None and continuity_speaker_id == best_speaker_id:
                 regions_by_speaker[continuity_speaker_id].append(
                     RegionPayload(speaker_id=continuity_speaker_id, start_sec=start_sec, end_sec=end_sec, trust='mid')
                 )
@@ -793,19 +801,30 @@ class SpeakerAssignment:
         resolved: list[str | None] = [None] * len(unassigned_ranges)
         order = sorted(range(len(unassigned_ranges)), key=lambda index: unassigned_ranges[index][0])
 
-        # 休止が上限未満で続く未決定の区間を、1つのまとまりにする
-        groups: list[list[int]] = []
-        for index in order:
-            if len(groups) > 0 and unassigned_ranges[index][0] - unassigned_ranges[groups[-1][-1]][1] < max_gap_sec:
-                groups[-1].append(index)
-            else:
-                groups.append([index])
-
         def is_blocked(gap_start_sec: float, gap_end_sec: float) -> bool:
             return gap_end_sec > gap_start_sec and any(
                 range_start_sec < gap_end_sec and range_end_sec > gap_start_sec
                 for range_start_sec, range_end_sec in blocking_ranges
             )
+
+        def has_assigned_between(gap_start_sec: float, gap_end_sec: float) -> bool:
+            return any(item[0] < gap_end_sec and item[1] > gap_start_sec for item in assigned_ranges)
+
+        # 休止が上限未満で続く未決定の区間を、1つのまとまりにする
+        # 間に話者が決まった区間や打ち切る範囲があれば、それぞれの両隣で判定するために別のまとまりにする
+        groups: list[list[int]] = []
+        for index in order:
+            if len(groups) > 0:
+                previous_end_sec = unassigned_ranges[groups[-1][-1]][1]
+                start_sec = unassigned_ranges[index][0]
+                if (
+                    start_sec - previous_end_sec < max_gap_sec
+                    and has_assigned_between(previous_end_sec, start_sec) is False
+                    and is_blocked(previous_end_sec, start_sec) is False
+                ):
+                    groups[-1].append(index)
+                    continue
+            groups.append([index])
 
         for group in groups:
             group_start_sec = min(unassigned_ranges[index][0] for index in group)
@@ -833,13 +852,6 @@ class SpeakerAssignment:
                 continue
             # 休止の間に発話以外の音があれば、原音の上では別の場面なので決めない
             if is_blocked(previous[1], group_start_sec) or is_blocked(group_end_sec, following[0]):
-                continue
-            # まとまりの中の休止に発話以外の音があっても、同じく決めない
-            sorted_group = sorted(group, key=lambda index: unassigned_ranges[index][0])
-            if any(
-                is_blocked(unassigned_ranges[left][1], unassigned_ranges[right][0])
-                for left, right in itertools.pairwise(sorted_group)
-            ):
                 continue
             for index in group:
                 resolved[index] = previous[2]

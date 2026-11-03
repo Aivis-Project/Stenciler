@@ -305,6 +305,16 @@ class TestResolveByContinuity:
 
         assert resolved == [None, None]
 
+    def test_fragments_separated_by_an_assigned_segment_are_judged_separately(self) -> None:
+        # 未決定の区間どうしが近くても、間に話者の決まった区間があれば、それぞれの両隣で判定する
+        resolved = SpeakerAssignment.resolve_by_continuity(
+            [(0.0, 1.0, 'a'), (1.6, 2.0, 'a'), (2.1, 2.5, 'b'), (3.1, 4.0, 'b')],
+            [(1.1, 1.5), (2.6, 3.0)],
+            blocking_ranges=[],
+        )
+
+        assert resolved == ['a', 'b']
+
     def test_fragment_with_non_speech_event_in_gap_is_not_resolved(self) -> None:
         resolved = SpeakerAssignment.resolve_by_continuity(
             [(0.0, 2.0, 'a'), (3.0, 5.0, 'a')], [(2.5, 2.9)], blocking_ranges=[(2.1, 2.4)]
@@ -369,7 +379,8 @@ class TestProposeRegionsWithUncertainSegments:
         self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
     ) -> None:
         # 文の途中の短い言葉が票の拮抗で捨てられると、言葉が抜け、前後の発話もそこで割れていた
-        middle = unit((speaker_centers['a'] + speaker_centers['b']).astype(np.float64))
+        # a にわずかに寄った声 (最も票を集めるのは a だが、票の差は小さい)
+        middle = unit((0.53 * speaker_centers['a'] + 0.47 * speaker_centers['b']).astype(np.float64))
         voices = [
             (0.0, 1.5, speaker_centers['a']),
             (1.8, 2.4, middle),
