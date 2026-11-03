@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal
@@ -29,6 +30,11 @@ EMBEDDING_BATCH_SIZE = 32
 # 検出器が残響やブレス、語尾の子音で細かく割った区間はこの段階で束ね直す
 # 休止がこれ以上あれば別の発話として扱う
 REGION_MERGE_MAX_GAP_SECONDS = 1.0
+
+# 話者を決めきれなかった発話区間を、前後の文脈から同じ話者の発話の続きとして引き取る最大の長さ (秒)
+# 文頭や文末の短い断片は声の埋め込みが安定せず票が拮抗しやすいが、両隣が同じ話者の発話なら、その話者の文の一部であることが多い
+# 長い区間は、まだアンカーのない話者やモブの声である可能性が高いので、文脈だけで既知の話者へ寄せない
+CONTINUITY_MAX_FRAGMENT_SECONDS = 2.0
 
 # 人が「その他」トラックで囲った範囲がこの割合以上を占める発話区間は、自動検出の提案の対象から外す
 # 半分以上が「その他」の声なら、人がその声を個別の話者に分けないと決めた区間であり、既知の話者へ提案すると人の判断を覆す
@@ -233,6 +239,7 @@ class SpeakerAssignment:
         similarity_floor: float = ASSIGN_SIMILARITY_FLOOR,
         competitor_seed_count: int = 0,
         should_flag_unknown_voices: bool = False,
+        should_propose_uncertain_segments: bool = True,
     ) -> SpeakerProposal:
         """
         話者ごとの自動選択範囲を提案する。
@@ -248,6 +255,7 @@ class SpeakerAssignment:
             similarity_floor (float): 割当先アンカー上位 3 件との cosine の平均に課す絶対下限
             competitor_seed_count (int): 手動アンカーのない話者の代わりに置く競合種の数 (0 なら置かない)
             should_flag_unknown_voices (bool): アンカーのどの話者にも似ていない声の塊に入った区間を、提案したまま確信度 low (要確認) にするか。話者ダイアライゼーションモデルを追加で読み込む
+            should_propose_uncertain_segments (bool): 票が拮抗したか類似度が下限に届かず話者を決めきれなかった区間のうち、前後の文脈でも決まらないものを、最も票を集めた話者へ確信度 low (要確認) で提案するか。無効にすると提案せず、結合を打ち切る範囲にする
 
         Returns:
             SpeakerProposal: 話者 ID ごとの提案区間と、提案しなかった区間の理由ごとの件数
@@ -345,6 +353,8 @@ class SpeakerAssignment:
         unassigned_counts: dict[str, int] = {}
         review_counts: dict[str, int] = {}
         split_segment_count = 0
+        # 話者を決めきれなかった区間 (開始秒・終了秒・最も票を集めた話者・理由)。全区間を割り当てた後に、前後の文脈で決め直す
+        pending_segments: list[tuple[float, float, str | None, str]] = []
 
         def count_unassigned(reason: str) -> None:
             unassigned_counts[reason] = unassigned_counts.get(reason, 0) + 1
@@ -385,10 +395,16 @@ class SpeakerAssignment:
                         fragment_reason = 'below_floor'
                     else:
                         fragment_reason = None
-                    if fragment_reason is not None or fragment_speaker_id is None:
-                        # 話者を特定できなかった断片、票が拮抗した断片、どの話者にも似ていない断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
+                    if fragment_reason == 'competitor' or fragment_speaker_id is None:
+                        # 未登録の話者の塊に入った断片とアンカーの無い断片は提案せず、結合で隣の話者へ吸収されないよう打ち切り範囲にする
                         blocking_ranges.append((fragment_start_sec, fragment_end_sec))
                         count_unassigned(fragment_reason or 'no_anchor')
+                        continue
+                    if fragment_reason is not None:
+                        # 票が拮抗した断片とどの話者にも似ていない断片は、全区間の割当の後に前後の文脈で決め直す
+                        pending_segments.append(
+                            (fragment_start_sec, fragment_end_sec, fragment_speaker_id, fragment_reason)
+                        )
                         continue
                     regions_by_speaker[fragment_speaker_id].append(
                         RegionPayload(
@@ -406,8 +422,16 @@ class SpeakerAssignment:
                     assigned_count += 1
                 continue
 
+            if assignment.speaker_id is None and assignment.reason in ('low_margin', 'below_floor'):
+                # 票が拮抗した区間とどの話者にも似ていない区間は、全区間の割当の後に前後の文脈で決め直す
+                # 文脈でも決まらなければ、最も票を集めた話者へ要確認として提案するので、その話者を投票で求めておく
+                best_speaker_id, _margin, _similarity = pool.vote(
+                    segment_embeddings[assignment.segment_index], assignment.segment_index
+                )
+                pending_segments.append((segment.start_sec, segment.end_sec, best_speaker_id, assignment.reason))
+                continue
             if assignment.speaker_id is None or assignment.speaker_id in result.competitor_speaker_ids:
-                # 未割当 (margin 不足・類似度下限・競合種への割当) は提案しない。
+                # アンカーの無い区間と競合種 (未登録の話者の塊) に入った区間は提案しない。
                 # 「その他 (ガヤ)」トラックは人間が聞いて判別不能と判断した音声の置き場であり、
                 # 照合ノイズやアンカー不足という機械側の都合で判定できなかった区間を流し込むと、トラックの意味を汚染する
                 blocking_ranges.append((segment.start_sec, segment.end_sec))
@@ -424,6 +448,41 @@ class SpeakerAssignment:
                 )
             )
             assigned_count += 1
+
+        # 決めきれなかった区間のうち、両隣が同じ話者の発話に挟まれたものは、その話者の文の一部として引き取る
+        # 引き取った区間は投票では決まっていないので要確認 (mid) にし、両隣の発話と結合して文を途中で割らない
+        continuity_speaker_ids = SpeakerAssignment.resolve_by_continuity(
+            [
+                (region.start_sec, region.end_sec, speaker_id)
+                for speaker_id, speaker_regions in regions_by_speaker.items()
+                for region in speaker_regions
+            ],
+            [(start_sec, end_sec) for start_sec, end_sec, _speaker_id, _reason in pending_segments],
+            blocking_ranges,
+        )
+        for (start_sec, end_sec, best_speaker_id, reason), continuity_speaker_id in zip(
+            pending_segments, continuity_speaker_ids, strict=True
+        ):
+            if continuity_speaker_id is not None:
+                regions_by_speaker[continuity_speaker_id].append(
+                    RegionPayload(speaker_id=continuity_speaker_id, start_sec=start_sec, end_sec=end_sec, trust='mid')
+                )
+                review_counts['continuity'] = review_counts.get('continuity', 0) + 1
+                continue
+            # 文脈でも決まらない区間も、捨てると発話そのものが提案から消え、後から見ても漏れに気づけない
+            # 最も票を集めた話者へ確信度 low で提案し、人が聞いて直せるようにする (競合種が1位なら既知の話者へ押し込まない)
+            if (
+                should_propose_uncertain_segments is True
+                and best_speaker_id is not None
+                and best_speaker_id in regions_by_speaker
+            ):
+                regions_by_speaker[best_speaker_id].append(
+                    RegionPayload(speaker_id=best_speaker_id, start_sec=start_sec, end_sec=end_sec, trust='low')
+                )
+                review_counts['uncertain_speaker'] = review_counts.get('uncertain_speaker', 0) + 1
+                continue
+            blocking_ranges.append((start_sec, end_sec))
+            count_unassigned(reason)
 
         merged_regions_by_speaker = SpeakerAssignment.merge_adjacent_regions(regions_by_speaker, blocking_ranges)
         merged_count = sum(len(speaker_regions) for speaker_regions in merged_regions_by_speaker.values())
@@ -664,6 +723,88 @@ class SpeakerAssignment:
                 merged_regions.append(region)
             merged_regions_by_speaker[speaker_id] = merged_regions
         return merged_regions_by_speaker
+
+    @staticmethod
+    def resolve_by_continuity(
+        assigned_ranges: list[tuple[float, float, str]],
+        unassigned_ranges: list[tuple[float, float]],
+        blocking_ranges: list[tuple[float, float]],
+        max_gap_sec: float = REGION_MERGE_MAX_GAP_SECONDS,
+        max_fragment_sec: float = CONTINUITY_MAX_FRAGMENT_SECONDS,
+    ) -> list[str | None]:
+        """
+        話者を決めきれなかった区間のうち、両隣が同じ話者の発話に挟まれたものを、その話者の文の一部として決める。
+
+        声の埋め込みだけでは決めきれない文頭や文末の短い断片も、前後が同じ話者の発話で、間に別の話者や発話以外の音が無ければ、その話者の文の続きである。
+        捨てると文の途中の言葉が抜け、残った前後の発話もそこで割れてしまう。
+        連続する未決定の区間 (休止が上限未満で続くもの) は1つのまとまりとして扱い、まとまりの両隣で判定する。
+        片側だけが隣接する区間や、両隣が別の話者の区間は、話者の交代や相槌の可能性があるので決めない。
+
+        Args:
+            assigned_ranges (list[tuple[float, float, str]]): 話者が決まった区間 (開始秒・終了秒・話者 ID)
+            unassigned_ranges (list[tuple[float, float]]): 話者を決めきれなかった区間 (開始秒・終了秒)
+            blocking_ranges (list[tuple[float, float]]): 間にあると同じ発話とみなさない範囲 (発話以外のイベントなど)
+            max_gap_sec (float): 同じ発話の続きとみなす最大の休止 (秒)
+            max_fragment_sec (float): 引き取る区間の最大の長さ (秒)。これより長い区間を含むまとまりは決めない
+
+        Returns:
+            list[str | None]: unassigned_ranges と同じ順の、決めた話者 ID (決めないときは None)
+        """
+
+        resolved: list[str | None] = [None] * len(unassigned_ranges)
+        order = sorted(range(len(unassigned_ranges)), key=lambda index: unassigned_ranges[index][0])
+
+        # 休止が上限未満で続く未決定の区間を、1つのまとまりにする
+        groups: list[list[int]] = []
+        for index in order:
+            if len(groups) > 0 and unassigned_ranges[index][0] - unassigned_ranges[groups[-1][-1]][1] < max_gap_sec:
+                groups[-1].append(index)
+            else:
+                groups.append([index])
+
+        def is_blocked(gap_start_sec: float, gap_end_sec: float) -> bool:
+            return gap_end_sec > gap_start_sec and any(
+                range_start_sec < gap_end_sec and range_end_sec > gap_start_sec
+                for range_start_sec, range_end_sec in blocking_ranges
+            )
+
+        for group in groups:
+            group_start_sec = min(unassigned_ranges[index][0] for index in group)
+            group_end_sec = max(unassigned_ranges[index][1] for index in group)
+            if any(unassigned_ranges[index][1] - unassigned_ranges[index][0] > max_fragment_sec for index in group):
+                continue
+            previous = max(
+                (item for item in assigned_ranges if item[1] <= group_start_sec + 1e-6),
+                key=lambda item: item[1],
+                default=None,
+            )
+            following = min(
+                (item for item in assigned_ranges if item[0] >= group_end_sec - 1e-6),
+                key=lambda item: item[0],
+                default=None,
+            )
+            if previous is None or following is None or previous[2] != following[2]:
+                continue
+            if group_start_sec - previous[1] >= max_gap_sec or following[0] - group_end_sec >= max_gap_sec:
+                continue
+            # 前後の発話の間に別の話者の発話が重なっていれば、同時発話か受け答えなので決めない
+            if any(
+                item[2] != previous[2] and item[0] < following[0] and item[1] > previous[1] for item in assigned_ranges
+            ):
+                continue
+            # 休止の間に発話以外の音があれば、原音の上では別の場面なので決めない
+            if is_blocked(previous[1], group_start_sec) or is_blocked(group_end_sec, following[0]):
+                continue
+            # まとまりの中の休止に発話以外の音があっても、同じく決めない
+            sorted_group = sorted(group, key=lambda index: unassigned_ranges[index][0])
+            if any(
+                is_blocked(unassigned_ranges[left][1], unassigned_ranges[right][0])
+                for left, right in itertools.pairwise(sorted_group)
+            ):
+                continue
+            for index in group:
+                resolved[index] = previous[2]
+        return resolved
 
     @staticmethod
     def build_manual_anchors(

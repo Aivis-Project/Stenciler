@@ -277,3 +277,138 @@ class TestProposeRegionsWithOtherTrack:
                 [RegionPayload(speaker_id='other', start_sec=0.0, end_sec=1.5, speaker_kind='other')],
                 [],
             )
+
+
+class TestResolveByContinuity:
+    """`SpeakerAssignment.resolve_by_continuity()` が、決めきれなかった区間を前後の文脈で決める規則。"""
+
+    def test_fragment_between_same_speaker_is_resolved(self) -> None:
+        # 文末の短い言葉は票が拮抗して決まらないことがあるが、両隣が同じ話者なら、その話者の文の続きとして決める
+        resolved = SpeakerAssignment.resolve_by_continuity(
+            [(0.0, 2.0, 'a'), (3.0, 5.0, 'a')], [(2.1, 2.9)], blocking_ranges=[]
+        )
+
+        assert resolved == ['a']
+
+    def test_consecutive_fragments_are_resolved_as_one_group(self) -> None:
+        resolved = SpeakerAssignment.resolve_by_continuity(
+            [(0.0, 2.0, 'a'), (4.0, 5.0, 'a')], [(2.2, 2.8), (3.0, 3.8)], blocking_ranges=[]
+        )
+
+        assert resolved == ['a', 'a']
+
+    def test_fragment_between_different_speakers_or_with_one_neighbor_is_not_resolved(self) -> None:
+        # 話者が替わる位置や片側だけが隣接する位置は、相槌や受け答えの可能性があるので決めない
+        resolved = SpeakerAssignment.resolve_by_continuity(
+            [(0.0, 2.0, 'a'), (3.0, 5.0, 'b'), (10.0, 11.0, 'a')], [(2.1, 2.9), (8.0, 8.5)], blocking_ranges=[]
+        )
+
+        assert resolved == [None, None]
+
+    def test_fragment_with_non_speech_event_in_gap_is_not_resolved(self) -> None:
+        resolved = SpeakerAssignment.resolve_by_continuity(
+            [(0.0, 2.0, 'a'), (3.0, 5.0, 'a')], [(2.5, 2.9)], blocking_ranges=[(2.1, 2.4)]
+        )
+
+        assert resolved == [None]
+
+    def test_long_fragment_is_not_resolved(self) -> None:
+        # 長い未決定の区間は、まだアンカーのない話者の声である可能性が高いので、文脈だけで寄せない
+        resolved = SpeakerAssignment.resolve_by_continuity(
+            [(0.0, 2.0, 'a'), (5.5, 7.0, 'a')], [(2.2, 5.0)], blocking_ranges=[]
+        )
+
+        assert resolved == [None]
+
+
+class TestProposeRegionsWithUncertainSegments:
+    """`SpeakerAssignment.propose_regions()` が、話者を決めきれなかった発話区間を捨てずに提案すること。"""
+
+    @staticmethod
+    def propose(
+        monkeypatch: pytest.MonkeyPatch,
+        voices: list[tuple[float, float, NDArray[np.float32]]],
+        anchors: list[RegionPayload],
+        should_propose_uncertain_segments: bool = True,
+    ) -> dict[str, list[tuple[float, float, str]]]:
+        def voice_at(start_sec: float) -> NDArray[np.float32]:
+            return next(
+                voice
+                for voice_start_sec, voice_end_sec, voice in voices
+                if voice_start_sec <= start_sec < voice_end_sec
+            )
+
+        def fake(
+            decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, window_seconds: float = 4.0
+        ) -> NDArray[np.float32]:
+            return voice_at(start_sec)
+
+        def fake_segments(
+            decision_audio: NDArray[np.float32], segments: list[AudioEventSegment]
+        ) -> NDArray[np.float32]:
+            return np.stack([voice_at(segment.start_sec) for segment in segments], axis=0)
+
+        monkeypatch.setattr(SpeakerAssignment, 'extract_embedding', staticmethod(fake))
+        monkeypatch.setattr(SpeakerAssignment, 'embed_segments', staticmethod(fake_segments))
+        segments = [
+            AudioEventSegment(event='speech', start_sec=start_sec, end_sec=end_sec, confidence=1.0)
+            for start_sec, end_sec, _voice in voices
+        ]
+        proposal = SpeakerAssignment.propose_regions(
+            np.zeros(CLUSTERING_SAMPLE_RATE_HZ * 20, dtype=np.float32),
+            anchors,
+            segments,
+            should_propose_uncertain_segments=should_propose_uncertain_segments,
+        )
+        return {
+            speaker_id: [(region.start_sec, region.end_sec, region.trust) for region in regions]
+            for speaker_id, regions in proposal.regions_by_speaker.items()
+        }
+
+    def test_uncertain_fragment_inside_a_sentence_joins_the_sentence(
+        self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
+    ) -> None:
+        # 文の途中の短い言葉が票の拮抗で捨てられると、言葉が抜け、前後の発話もそこで割れていた
+        middle = unit((speaker_centers['a'] + speaker_centers['b']).astype(np.float64))
+        voices = [
+            (0.0, 1.5, speaker_centers['a']),
+            (1.8, 2.4, middle),
+            (2.7, 4.2, speaker_centers['a']),
+            (8.0, 9.5, speaker_centers['b']),
+            (10.0, 11.5, speaker_centers['b']),
+        ]
+        anchors = [
+            RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.5),
+            RegionPayload(speaker_id='a', start_sec=2.7, end_sec=4.2),
+            RegionPayload(speaker_id='b', start_sec=8.0, end_sec=9.5),
+            RegionPayload(speaker_id='b', start_sec=10.0, end_sec=11.5),
+        ]
+
+        regions = self.propose(monkeypatch, voices, anchors)
+
+        # 文脈で引き取った断片は投票で決まっていないので、結合した発話は要確認 (mid) になる
+        assert regions['a'] == [(0.0, 4.2, 'mid')]
+
+    def test_uncertain_segment_between_different_speakers_is_proposed_as_low_trust(
+        self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
+    ) -> None:
+        # 話者が替わる位置の決めきれない区間も、捨てると提案から消えて漏れに気づけないので、要確認 (low) として残す
+        middle = unit((speaker_centers['a'] + speaker_centers['b']).astype(np.float64))
+        voices = [
+            (0.0, 1.5, speaker_centers['a']),
+            (1.8, 2.4, middle),
+            (2.7, 4.2, speaker_centers['b']),
+        ]
+        anchors = [
+            RegionPayload(speaker_id='a', start_sec=0.0, end_sec=1.5),
+            RegionPayload(speaker_id='b', start_sec=2.7, end_sec=4.2),
+        ]
+
+        regions = self.propose(monkeypatch, voices, anchors)
+        uncertain = [region for speaker_regions in regions.values() for region in speaker_regions if region[2] == 'low']
+
+        assert [(start_sec, end_sec) for start_sec, end_sec, _trust in uncertain] == [(1.8, 2.4)]
+
+        # 無効にすると、従来どおり提案しない
+        regions = self.propose(monkeypatch, voices, anchors, should_propose_uncertain_segments=False)
+        assert all(region[2] != 'low' for speaker_regions in regions.values() for region in speaker_regions)

@@ -60,13 +60,16 @@ class ClusterResponse(BaseModel):
     ]
     # 提案しなかった発話区間 (断片を含む) の理由ごとの件数
     ## low_margin: 票が拮抗した / below_floor: どの話者のアンカーにも似ていない / competitor: 未登録の話者の塊に入った / no_anchor: 投票の相手がいなかった
+    ## low_margin と below_floor は、要確認として提案する設定を無効にしたときだけ数える
     unassigned_counts: Annotated[
         dict[str, int],
         Field(description='提案しなかった区間の理由ごとの件数 (low_margin / below_floor / competitor / no_anchor)'),
     ] = {}
     # 提案したが確信度を low に下げて要確認にした発話区間 (断片を含む) の理由ごとの件数
     ## unknown_voice: アンカーのどの話者にも似ていない声の塊に入った (後から現れたモブや未登録の話者の可能性がある)
+    ## uncertain_speaker: 票が拮抗したか類似度が下限に届かず、前後の文脈でも話者を決めきれなかった (最も票を集めた話者へ確信度 low で提案した)
+    ## continuity: 票では決めきれなかったが、両隣が同じ話者の発話に挟まれていたので、その話者の文の一部として確信度 mid で提案した
     review_counts: Annotated[
         dict[str, int],
-        Field(description='提案したが要確認にした区間の理由ごとの件数 (unknown_voice)'),
+        Field(description='提案したが要確認にした区間の理由ごとの件数 (unknown_voice / uncertain_speaker / continuity)'),
     ] = {}
