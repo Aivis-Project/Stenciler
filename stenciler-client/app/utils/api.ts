@@ -115,6 +115,36 @@ const UNASSIGNED_REASON_LABELS: Record<string, string> = {
  * - 実行前に、全話者の「自動検出のまま (未編集)」のリージョンを削除してから新しい提案を反映する (判定アルゴリズムを改良して再検出しても、古い提案が残り続けないようにするため)
  * - 削除と追加は1回の履歴 (pushHistory) にまとめ、Undo 一発で元に戻せるようにする
  */
+/**
+ * 区間から、重なる範囲を取り除いた残りの区間を返す。
+ * 取り除いた後に残る、ごく短い (検出器の最小の長さ未満の) 切れ端は提案にしない。
+ * @param startSec 区間の開始秒
+ * @param endSec 区間の終了秒
+ * @param ranges 取り除く範囲 (開始秒・終了秒)
+ * @returns 残りの区間 (開始秒・終了秒) の一覧
+ */
+function subtractRanges(startSec: number, endSec: number, ranges: (readonly [number, number])[]): [number, number][] {
+    const MIN_PIECE_SECONDS = 0.12;
+    let pieces: [number, number][] = [[startSec, endSec]];
+    for (const [rangeStartSec, rangeEndSec] of ranges) {
+        pieces = pieces.flatMap(([pieceStartSec, pieceEndSec]): [number, number][] => {
+            if (rangeEndSec <= pieceStartSec || rangeStartSec >= pieceEndSec) {
+                return [[pieceStartSec, pieceEndSec]];
+            }
+            const rest: [number, number][] = [];
+            if (rangeStartSec > pieceStartSec) {
+                rest.push([pieceStartSec, rangeStartSec]);
+            }
+            if (rangeEndSec < pieceEndSec) {
+                rest.push([rangeEndSec, pieceEndSec]);
+            }
+            return rest;
+        });
+    }
+    return pieces.filter(([pieceStartSec, pieceEndSec]) => pieceEndSec - pieceStartSec >= MIN_PIECE_SECONDS);
+}
+
+
 export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     const file = audioFile.value;
     if (file === null || isClustering.value === true) {
@@ -194,26 +224,28 @@ export async function runCluster(showSnackbar: SnackbarShow): Promise<void> {
     const remainingRegions = regions.value.filter((region) => region.origin !== 'auto');
     const removedAutoCount = regions.value.length - remainingRegions.length;
 
-    // 同一話者の手動リージョンと時間交差する提案だけを除外する (他話者との交差は正当なオーバーラップ)
+    // 同一話者の手動リージョンと時間交差する部分だけを提案から除く (他話者との交差は正当なオーバーラップ)
+    // 提案は手動リージョンをまたいで同じ話者の発話を結合していることがあるので、交差した提案を丸ごと捨てると、手動リージョンの外側の未編集部分まで消える
     const knownSpeakerIds = new Set(speakers.value.map((speaker) => speaker.id));
     const additions = Object.entries(payload.regions_by_speaker)
         .filter(([speakerId]) => knownSpeakerIds.has(speakerId))
         .flatMap(([speakerId, proposedRegions]) => proposedRegions
-            .filter((region) => remainingRegions.some((existingRegion) => (
-                existingRegion.speakerId === speakerId
-                && existingRegion.startSec < region.end_sec
-                && existingRegion.endSec > region.start_sec
-            )) === false)
-            .map((region: APIRegionPayload) => ({
+            .flatMap((region: APIRegionPayload) => subtractRanges(
+                region.start_sec,
+                region.end_sec,
+                remainingRegions
+                    .filter((existingRegion) => existingRegion.speakerId === speakerId)
+                    .map((existingRegion) => [existingRegion.startSec, existingRegion.endSec] as const),
+            ).map(([startSec, endSec]) => ({
                 id: createRegionId(),
                 speakerId: region.speaker_id,
-                startSec: region.start_sec,
-                endSec: region.end_sec,
+                startSec,
+                endSec,
                 // クラスタリング自動検出で追加されるリージョンは常にタグなしから始める (タグ付与は手動)
                 tagId: null,
                 origin: 'auto' as const,
                 trust: region.trust,
-            })));
+            }))));
 
     // 消える古い提案も新しい提案もない場合だけ、状態を変えずに終える
     if (removedAutoCount === 0 && additions.length === 0) {
