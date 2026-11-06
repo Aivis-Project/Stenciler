@@ -17,6 +17,7 @@ from stenciler.speakers.assignment import (
     SpeakerProposal,
 )
 from stenciler.speakers.boundaries import SpeechBoundaries
+from stenciler.speakers.judgement import JudgedSpeakerVote, SpeakerRegionJudgement, SpeakerVote
 from stenciler.speakers.voices import UnknownVoiceDetection, UnknownVoiceMap
 
 
@@ -27,11 +28,14 @@ __all__ = [
     'AudioEventSegment',
     'AudioIO',
     'AudioPreprocessing',
+    'JudgedSpeakerVote',
     'RegionPayload',
     'RegionTrust',
     'SegmentAssignment',
     'SpeakerAssignment',
     'SpeakerProposal',
+    'SpeakerRegionJudgement',
+    'SpeakerVote',
     'SpeechBoundaries',
     'UnknownVoiceDetection',
     'UnknownVoiceMap',

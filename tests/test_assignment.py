@@ -378,6 +378,10 @@ class TestProposeRegionsWithUncertainSegments:
     def test_uncertain_fragment_inside_a_sentence_joins_the_sentence(
         self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
     ) -> None:
+        from unittest.mock import patch
+
+        from stenciler.speakers.judgement import SpeakerRegionJudgement
+
         # 文の途中の短い言葉が票の拮抗で捨てられると、言葉が抜け、前後の発話もそこで割れていた
         # a にわずかに寄った声 (最も票を集めるのは a だが、票の差は小さい)
         middle = unit((0.53 * speaker_centers['a'] + 0.47 * speaker_centers['b']).astype(np.float64))
@@ -395,8 +399,11 @@ class TestProposeRegionsWithUncertainSegments:
             RegionPayload(speaker_id='b', start_sec=10.0, end_sec=11.5),
         ]
 
-        regions = self.propose(monkeypatch, voices, anchors)
+        # ライブラリから直接呼べる区間判定と同じ規則で、画面の提案でも短い発話を文脈から割り当てる
+        with patch.object(SpeakerRegionJudgement, 'judge', wraps=SpeakerRegionJudgement.judge) as judge:
+            regions = self.propose(monkeypatch, voices, anchors)
 
+        judge.assert_called_once()
         # 文脈で引き取った断片は投票で決まっていないので、結合した発話は要確認 (mid) になる
         assert regions['a'] == [(0.0, 4.2, 'mid')]
 
