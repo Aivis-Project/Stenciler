@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from stenciler.speakers import boundaries
 from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, AnchorPool, SpeakerAssignment
 from stenciler.speakers.boundaries import SpeechBoundaries
+from stenciler.speakers.judgement import SpeakerRegionJudgement, SpeakerVote
 from tests.conftest import unit
 
 
@@ -55,6 +56,31 @@ class TestFindValleys:
 
 class TestSplitAtValleys:
     """`SpeechBoundaries.split_at_valleys()` の分割判定。埋め込みは時刻から決まる偽の関数に差し替える。"""
+
+    def test_judgement_uses_supplied_embeddings_with_current_anchors(
+        self, two_speaker_audio: NDArray[np.float32]
+    ) -> None:
+        vectors = np.eye(2, dtype=np.float32)
+        end = len(two_speaker_audio) / CLUSTERING_SAMPLE_RATE_HZ
+
+        def embed_ranges(audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            assert audio is two_speaker_audio
+            return np.stack([vectors[0 if (start + end) / 2 < 2.15 else 1] for start, end in ranges])
+
+        for names in (('a', 'b'), ('b', 'a')):
+            pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), dict(zip(names, ([vectors[0]], [vectors[1]]))), {})
+            regions, split_count = SpeakerRegionJudgement.judge(
+                two_speaker_audio,
+                [(0.0, end, -1, SpeakerVote(None, 0.0, 0.0))],
+                pool,
+                frozenset(),
+                [],
+                0.4,
+                0.3,
+                embed_ranges=embed_ranges,
+            )
+            assert split_count == 1
+            assert [region.vote.speaker_id for _, _, region in regions] == list(names)
 
     @pytest.fixture
     def two_speaker_audio(self, tone: Tone) -> NDArray[np.float32]:

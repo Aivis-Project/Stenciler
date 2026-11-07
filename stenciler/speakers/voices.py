@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -11,6 +12,10 @@ from transformers import Nemotron3DiarizationForAudioFrameClassification, Nemotr
 from stenciler import logging
 from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ
 
+
+type SpeakerActivityProvider = Callable[
+    [NDArray[np.float32], list[float]], tuple[NDArray[np.float32], NDArray[np.int32]]
+]
 
 # 同じ声の発話を塊にまとめる話者ダイアライゼーションモデル (Hugging Face のリポジトリ ID)
 # 10ms ごとに最大 8 人ぶんの話者確率を出す。話者の名前は分からないが、話者埋め込みを区間ごとに比べるより同じ声のまとまりを安定して捉える
@@ -89,6 +94,8 @@ class UnknownVoiceDetection:
         range_embeddings: NDArray[np.float32],
         manual_anchors: dict[str, list[NDArray[np.float32]]],
         similarity_floor: float = UNKNOWN_VOICE_SIMILARITY_FLOOR,
+        *,
+        infer_speaker_activity: SpeakerActivityProvider | None = None,
     ) -> UnknownVoiceMap:
         """
         発話区間を同じ声の塊にまとめ、アンカーのどの話者にも似ていない塊を判定する。
@@ -99,6 +106,7 @@ class UnknownVoiceDetection:
             range_embeddings (NDArray[np.float32]): 発話区間ごとの L2 正規化済みの話者埋め込み (ranges と同じ順)
             manual_anchors (dict[str, list[NDArray[np.float32]]]): 話者 ID ごとの手動アンカーの埋め込み
             similarity_floor (float): 塊の平均埋め込みとアンカーとの類似度がこれ未満なら未知の声とする。0 以下なら判定を省く
+            infer_speaker_activity (SpeakerActivityProvider | None): 話者活動を取得する関数 (省略時はダイアライゼーションモデルで推論)
 
         Returns:
             UnknownVoiceMap: 時刻範囲ごとに未知の声かを答える判定結果
@@ -117,7 +125,9 @@ class UnknownVoiceDetection:
         window_start_seconds = UnknownVoiceDetection.plan_windows(
             ranges, len(decision_audio) / CLUSTERING_SAMPLE_RATE_HZ
         )
-        activity, window_indices = UnknownVoiceDetection.infer_speaker_activity(decision_audio, window_start_seconds)
+        if infer_speaker_activity is None:
+            infer_speaker_activity = UnknownVoiceDetection.infer_speaker_activity
+        activity, window_indices = infer_speaker_activity(decision_audio, window_start_seconds)
         cluster_keys = UnknownVoiceDetection.assign_voice_clusters(activity, window_indices, ranges)
         unknown_clusters = UnknownVoiceDetection.find_unknown_clusters(
             cluster_keys, range_embeddings, manual_anchors, similarity_floor

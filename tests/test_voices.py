@@ -62,6 +62,24 @@ class TestPlanWindows:
 class TestUnknownVoiceMap:
     """`UnknownVoiceMap.is_unknown()` の判定規則。"""
 
+    def test_supplied_activity_is_judged_with_current_similarity_floor(self) -> None:
+        audio = np.zeros(16_000, dtype=np.float32)
+
+        def infer_activity(
+            decision_audio: NDArray[np.float32], window_starts: list[float]
+        ) -> tuple[NDArray[np.float32], NDArray[np.int32]]:
+            assert decision_audio is audio
+            assert window_starts == [0.0]
+            return np.ones((100, 1), dtype=np.float32), np.zeros(100, dtype=np.int32)
+
+        embeddings = np.array([[0.6, 0.8]], dtype=np.float32)
+        anchors = {'a': [np.array([1.0, 0.0], dtype=np.float32)]}
+        for floor, is_unknown in [(0.5, False), (0.7, True)]:
+            voice_map = UnknownVoiceDetection.detect_unknown_voices(
+                audio, [(0.0, 1.0)], embeddings, anchors, floor, infer_speaker_activity=infer_activity
+            )
+            assert voice_map.is_unknown(0.0, 1.0) is is_unknown
+
     def test_judges_voice_without_segments_by_its_own_similarity(self) -> None:
         # 0〜1 秒はチャンネル 0 (発話区間を持つ既知の塊)、1〜2 秒はチャンネル 1 (区間の途中で交代しただけで発話区間を持たない声)
         activity = np.zeros((200, 8), dtype=np.float32)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,6 +11,8 @@ from numpy.typing import NDArray
 if TYPE_CHECKING:
     from stenciler.speakers.assignment import AnchorPool
 
+
+type RangeEmbeddingProvider = Callable[[NDArray[np.float32], list[tuple[float, float]]], NDArray[np.float32]]
 
 # 音量の谷を探すときの窓の長さ (秒)。検出器のフレーム間隔と同じ 10ms
 VALLEY_WINDOW_SECONDS = 0.010
@@ -107,6 +110,8 @@ class SpeechBoundaries:
         end_sec: float,
         pool: AnchorPool,
         exclude_segment_index: int = -1,
+        *,
+        embed_ranges: RangeEmbeddingProvider | None = None,
     ) -> list[tuple[float, float, str | None, float, float]]:
         """
         発話区間を、話者が切り替わる谷で分割する。
@@ -117,6 +122,7 @@ class SpeechBoundaries:
             end_sec (float): 区間の終了秒
             pool (AnchorPool): 話者の投票に使うアンカー集合
             exclude_segment_index (int): この区間自身が擬似アンカーになっている場合に投票から除外する区間の index
+            embed_ranges (RangeEmbeddingProvider | None): 区間の埋め込みを取得する関数 (省略時は話者埋め込みモデルで推論)
 
         Returns:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
@@ -124,6 +130,8 @@ class SpeechBoundaries:
 
         from stenciler.speakers.assignment import SpeakerAssignment
 
+        if embed_ranges is None:
+            embed_ranges = SpeakerAssignment.embed_ranges
         valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
         if len(valleys) == 0:
             return []
@@ -135,7 +143,7 @@ class SpeechBoundaries:
             if valley_sec - last_cut_sec < VALLEY_MIN_PIECE_SECONDS or end_sec - valley_sec < VALLEY_MIN_PIECE_SECONDS:
                 continue
             # 前後の片は直前の分割位置に依存するので谷ごとに順に決めるが、片の対は 1 回の推論にまとめる
-            left, right = SpeakerAssignment.embed_ranges(
+            left, right = embed_ranges(
                 decision_audio,
                 [
                     (max(last_cut_sec, valley_sec - VALLEY_PROBE_SECONDS), valley_sec),
@@ -163,7 +171,7 @@ class SpeechBoundaries:
         fragments: list[tuple[float, float, str | None, float, float]] = []
         bounds = [start_sec, *cut_points, end_sec]
         fragment_ranges = list(itertools.pairwise(bounds))
-        fragment_embeddings = SpeakerAssignment.embed_ranges(decision_audio, fragment_ranges)
+        fragment_embeddings = embed_ranges(decision_audio, fragment_ranges)
         for (fragment_start_sec, fragment_end_sec), embedding in zip(fragment_ranges, fragment_embeddings, strict=True):
             speaker_id, margin, top_similarity = pool.vote(embedding, exclude_segment_index)
             fragments.append((fragment_start_sec, fragment_end_sec, speaker_id, margin, top_similarity))
@@ -196,7 +204,7 @@ class SpeechBoundaries:
             _margin, index, neighbor_index = min(candidates)
             merged_start_sec = min(fragments[index][0], fragments[neighbor_index][0])
             merged_end_sec = max(fragments[index][1], fragments[neighbor_index][1])
-            merged_embedding = SpeakerAssignment.embed_ranges(decision_audio, [(merged_start_sec, merged_end_sec)])[0]
+            merged_embedding = embed_ranges(decision_audio, [(merged_start_sec, merged_end_sec)])[0]
             speaker_id, margin, top_similarity = pool.vote(merged_embedding, exclude_segment_index)
             first_index = min(index, neighbor_index)
             fragments[first_index : first_index + 2] = [
