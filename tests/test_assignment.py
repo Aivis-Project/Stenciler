@@ -3,6 +3,7 @@
 モデルや音声には依存せず、割当の規則 (投票・margin・類似度下限・競合種・反復) だけを固定する。
 """
 
+import tracemalloc
 from collections.abc import Callable
 
 import numpy as np
@@ -142,6 +143,22 @@ class TestAssign:
 
 class TestSeedCompetitors:
     """`SpeakerAssignment.seed_competitors()` の種の選び方。"""
+
+    def test_counts_neighbors_across_blocks_without_a_full_similarity_matrix(self) -> None:
+        # 互いに直交する4人の声を全体に散らし、手本にない3人を発話数の多い順に選ぶ
+        voices = np.eye(4, dtype=np.float32)
+        groups = np.resize([0, 1, 2, 1, 3, 2, 1, 2, 1], 4097)
+        segments = voices[groups]
+
+        tracemalloc.start()
+        try:
+            seeds = SpeakerAssignment.seed_competitors(segments, {'a': [voices[0]]}, count=3)
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert groups[seeds].tolist() == [1, 2, 3]
+        assert peak_bytes < 16 * 1024**2
 
     def test_picks_far_and_mutually_separated_segments(
         self, speaker_centers: dict[str, NDArray[np.float32]], sample_around: Sampler

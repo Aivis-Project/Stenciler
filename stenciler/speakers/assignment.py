@@ -77,6 +77,8 @@ ASSIGN_TRUST_HIGH_MARGIN = 0.50
 COMPETITOR_FAR_COSINE = 0.30
 # 密度 (半径内の近傍数) を数えるときの cosine の半径
 COMPETITOR_DENSITY_RADIUS = 0.50
+# 競合種候補同士を照合するときに使う類似度行列の1辺の上限
+COMPETITOR_DENSITY_BLOCK_SIZE = 1024
 # 競合種同士は互いにこの cosine 未満まで離す (同じ話者の種を重複して選ばない)
 COMPETITOR_MIN_SEPARATION_COSINE = 0.30
 
@@ -559,8 +561,14 @@ class SpeakerAssignment:
 
         # 手動アンカーから遠い区間の中で、半径内の近傍数が多い順に候補を並べる
         far_embeddings = segment_embeddings[far_indices]
-        similarity = far_embeddings @ far_embeddings.T
-        density = (similarity >= COMPETITOR_DENSITY_RADIUS).sum(axis=1)
+        density = np.zeros(len(far_embeddings), dtype=np.int64)
+        # 区間数の二乗の行列を持たず、行と列を区切って数えた近傍数だけを各区間へ加える
+        for row_start in range(0, len(far_embeddings), COMPETITOR_DENSITY_BLOCK_SIZE):
+            rows = slice(row_start, row_start + COMPETITOR_DENSITY_BLOCK_SIZE)
+            row_embeddings = far_embeddings[rows]
+            for column_start in range(0, len(far_embeddings), COMPETITOR_DENSITY_BLOCK_SIZE):
+                column_embeddings = far_embeddings[column_start : column_start + COMPETITOR_DENSITY_BLOCK_SIZE]
+                density[rows] += ((row_embeddings @ column_embeddings.T) >= COMPETITOR_DENSITY_RADIUS).sum(axis=1)
         peaks: list[int] = []
         for local_index in np.argsort(density)[::-1]:
             candidate = int(far_indices[local_index])
