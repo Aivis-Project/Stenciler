@@ -23,6 +23,7 @@ import {
 } from '~/stores/editor';
 import { markProjectDirty } from '~/utils/project';
 import { extendActivePttRegions } from '~/utils/regions';
+import { estimateSoundTouchOutputDelaySec } from '~/utils/soundtouch-latency';
 
 
 /** 速度変更時にピッチを保つ SoundTouch の AudioWorkletNode */
@@ -37,11 +38,30 @@ const soundTouchRegisteredContexts = new WeakSet<BaseAudioContext>();
 /** 同じ AudioContext へ並行して processor を登録しないための進行中 Promise */
 const soundTouchRegistrationPromises = new WeakMap<BaseAudioContext, Promise<void>>();
 
+/**
+ * 再生中のある時点から、source が一定の速度で音声を読み進めた区間
+ * 音声上の位置 x の音が出力される時刻は「startedAt + outputDelaySec + (x - offsetSec) / rate」で、x を含む区間 (次の区間の offsetSec まで) の値で決まる
+ */
+type PlaybackFeedSegment = {
+    /** この速度で読み始めた context.currentTime */
+    startedAt: number;
+    /** その時点で source が読んでいた音声上の位置 (秒) */
+    offsetSec: number;
+    /** source の playbackRate */
+    rate: number;
+    /** この区間で読んだ音が出力されるまでの遅れ (秒)。SoundTouch の遅れは速度で変わるので、区間ごとに持つ */
+    outputDelaySec: number;
+};
+
 type PlaybackSession = {
     source: AudioBufferSourceNode;
     /** 速度変更時だけ経由するピッチ補正ノード。等倍再生では null (source を直接 gain へ繋ぐ) */
     soundTouchNode: SoundTouchWorkletNode | null;
     gain: GainNode;
+    /** 現在の速度の区間で、source が読んだ音が出力されるまでの遅れ (秒)。SoundTouch の内部バッファの分で、SoundTouch を経由しないときは 0 */
+    outputDelaySec: number;
+    /** 再生中の速度変更より前の区間 (古い順)。遅れの分だけ前の時刻に出ている音は、変更前の速度で読んだ音なので残しておく */
+    previousFeedSegments: PlaybackFeedSegment[];
     isDisposed: boolean;
 };
 
@@ -169,6 +189,81 @@ function getPersistentSoundTouchNode(context: AudioContext): SoundTouchWorkletNo
 
 
 /**
+ * 再生中のセッションの速度の区間を古い順に返す (最後が現在の速度の区間)
+ *
+ * @param session 再生中のセッション
+ * @returns 速度の区間の列
+ */
+function getFeedSegments(session: PlaybackSession): PlaybackFeedSegment[] {
+    return [
+        ...session.previousFeedSegments,
+        {
+            startedAt: playbackStartedAt.value,
+            offsetSec: playbackOffsetSec.value,
+            rate: playbackRate.value,
+            outputDelaySec: session.outputDelaySec,
+        },
+    ];
+}
+
+
+/**
+ * 速度の区間の列から、時刻 contextTime に出力されている音の音声上の位置 (秒) を求める
+ * 音が出始めている (startedAt + outputDelaySec が contextTime 以前の) 最も新しい区間を使い、位置はその区間の終わり (次の区間の offsetSec) で頭打ちにする
+ * 区間の遅れは再生中に減らない (setPlaybackRate を参照) ので、新しい区間の遅れが長いと出力に隙間ができ、そこでは位置が止まるだけで戻らない
+ *
+ * @param segments 速度の区間の列 (古い順)
+ * @param contextTime 位置を求める context.currentTime
+ * @returns 出力中の音の位置 (秒)
+ */
+function getOutputPositionFromSegments(segments: PlaybackFeedSegment[], contextTime: number): number {
+    let index = segments.length - 1;
+    while (index > 0 && segments[index].startedAt + segments[index].outputDelaySec > contextTime) {
+        index -= 1;
+    }
+    const segment = segments[index];
+    const elapsedSec = Math.max(0, contextTime - segment.startedAt - segment.outputDelaySec);
+    const positionSec = segment.offsetSec + elapsedSec * segment.rate;
+    const nextSegment = segments[index + 1];
+    return nextSegment === undefined ? positionSec : Math.min(positionSec, nextSegment.offsetSec);
+}
+
+
+/**
+ * 速度の区間の列から、音声上の位置 positionSec の音が出力される context.currentTime を求める
+ *
+ * @param segments 速度の区間の列 (古い順)
+ * @param positionSec 音声上の位置 (秒)
+ * @returns その位置の音が出力される context.currentTime
+ */
+function getOutputTimeFromSegments(segments: PlaybackFeedSegment[], positionSec: number): number {
+    let index = segments.length - 1;
+    while (index > 0 && positionSec < segments[index].offsetSec) {
+        index -= 1;
+    }
+    const segment = segments[index];
+    return segment.startedAt + segment.outputDelaySec + (positionSec - segment.offsetSec) / segment.rate;
+}
+
+
+/**
+ * 再生中の音声上の位置 (秒) を返す。
+ * source が読んでいる位置ではなく、いま出力されている音の位置を返すので、SoundTouch の内部バッファで音が遅れる分を差し引く
+ *
+ * @param contextTime 位置を求める context.currentTime
+ * @returns 出力中の音の位置 (秒)。再生していないときは playheadSec
+ */
+export function getPlaybackPositionSec(contextTime: number): number {
+    const session = activePlaybackSession;
+    if (session === null) {
+        return playheadSec.value;
+    }
+    // 再生開始から遅れの分が経つまでは、まだ最初の音が出ていないので再生開始位置に留まる
+    return Math.min(durationSec.value, getOutputPositionFromSegments(getFeedSegments(session), contextTime));
+}
+
+
+/**
  * 単一の AudioContext を返す (なければ生成)。
  * 毎回新規に作ると mobile Safari 等で AudioContext 上限に達するため、必ず使い回す
  */
@@ -206,35 +301,41 @@ export function isMaskedSecond(second: number): boolean {
 /**
  * GainNode に対して、ソロ区間を 1、それ以外を 0 にする自動化スケジュールを書き込む。
  * Web Audio のスケジュールは事前に決め打つ必要があるため、再生開始時に丸ごと予約する
+ *
+ * gain は SoundTouch の後ろにあるので、各境界の音が gain に届く時刻は、その境界を含む速度の区間の速度と遅れで求める
+ * 再生中に速度を変えたときも、旧速度で読み込み済みの音の境界は旧速度の区間で、それより先の境界は新しい区間で求める
+ *
+ * @param gain 自動化を書き込む GainNode
+ * @param segments 速度の区間の列 (古い順)
+ * @param holdFromTime 予定を書き直し始める context.currentTime。この時刻に出力されている位置の値をここから保つ。SoundTouch を経由すると音は遅れの推定値の前後で届くので、推定の時刻より前から同じ値にしておく
  */
-export function applySoloAutomation(gain: GainNode, startOffsetSec: number, contextStartTime: number): void {
+export function applySoloAutomation(gain: GainNode, segments: PlaybackFeedSegment[], holdFromTime: number): void {
     const masks = activeMaskRegions.value;
     const hasAnySolo = soloSpeakerIds.value.size > 0;
-    const rate = playbackRate.value;
-    gain.gain.cancelScheduledValues(contextStartTime);
+    const initialTime = holdFromTime;
+    const startOffsetSec = getOutputPositionFromSegments(segments, holdFromTime);
+    gain.gain.cancelScheduledValues(initialTime);
 
     // ソロ ON の話者が居ない: 全区間そのまま再生
     if (hasAnySolo === false) {
-        gain.gain.setValueAtTime(1, contextStartTime);
+        gain.gain.setValueAtTime(1, initialTime);
         return;
     }
 
     // ソロ ON だがマスクが空: 全区間 mute
     if (masks.length === 0) {
-        gain.gain.setValueAtTime(0, contextStartTime);
+        gain.gain.setValueAtTime(0, initialTime);
         return;
     }
 
-    gain.gain.setValueAtTime(isMaskedSecond(startOffsetSec) ? 1 : 0, contextStartTime);
+    gain.gain.setValueAtTime(isMaskedSecond(startOffsetSec) ? 1 : 0, initialTime);
     for (const region of masks) {
         if (region.endSec <= startOffsetSec) {
             continue;
         }
-        const relativeStart = Math.max(0, region.startSec - startOffsetSec);
-        const relativeEnd = Math.max(0, region.endSec - startOffsetSec);
-        // gain スケジュールは wall-clock 秒なので、ソース秒は playbackRate で割る
-        gain.gain.setValueAtTime(1, contextStartTime + relativeStart / rate);
-        gain.gain.setValueAtTime(0, contextStartTime + relativeEnd / rate);
+        // gain スケジュールは wall-clock 秒なので、ソース秒の境界を、その音が gain に届く時刻へ換算する
+        gain.gain.setValueAtTime(1, Math.max(initialTime, getOutputTimeFromSegments(segments, Math.max(region.startSec, startOffsetSec))));
+        gain.gain.setValueAtTime(0, Math.max(initialTime, getOutputTimeFromSegments(segments, region.endSec)));
     }
 }
 
@@ -351,12 +452,15 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
             soundTouchNode = getPersistentSoundTouchNode(context);
         }
     }
+    const outputDelaySec = soundTouchNode === null ? 0 : estimateSoundTouchOutputDelaySec(rate);
     const source = context.createBufferSource();
     const gain = context.createGain();
     const session: PlaybackSession = {
         source,
         soundTouchNode,
         gain,
+        outputDelaySec,
+        previousFeedSegments: [],
         isDisposed: false,
     };
     try {
@@ -369,7 +473,9 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
             source.connect(gain);
         }
         gain.connect(context.destination);
-        applySoloAutomation(gain, safeOffsetSec, context.currentTime);
+        // gain は SoundTouch の後ろにあるので、再生開始位置の音が gain に届く遅れの分だけ予定を後ろへずらす
+        // 遅れは推定値で実際の最初の音はそれより早く届くことがあるので、再生開始の値は今の時刻から保つ
+        applySoloAutomation(gain, [{ startedAt: context.currentTime, offsetSec: safeOffsetSec, rate, outputDelaySec }], context.currentTime);
         source.onended = () => {
             // 古い source の自然終了は新しいセッションの信号や再生状態を変更しない
             if (activePlaybackSession !== session || playbackGeneration !== requestedGeneration) {
@@ -603,16 +709,42 @@ export function setPlaybackRate(rate: number): void {
     const nextRate = Math.max(MIN_PLAYBACK_RATE, Math.min(MAX_PLAYBACK_RATE, rate));
     const context = audioContextSignal.value;
 
-    // 再生中は elapsed 計算に旧速度を使い、現在位置を確定してから新速度へ切り替える
-    if (isPlaying.value === true && context !== null) {
-        const elapsedSec = (context.currentTime - playbackStartedAt.value) * playbackRate.value;
-        const currentSec = Math.min(durationSec.value, playbackOffsetSec.value + elapsedSec);
-        playbackOffsetSec.value = currentSec;
-        playbackStartedAt.value = context.currentTime;
-        playheadSec.value = currentSec;
+    // 再生中は source が旧速度で読み進めた位置を確定し、そこから新速度の区間を始める
+    // SoundTouch の内部バッファには旧速度で読んだ音が残っていて、遅れの分だけ後に出力されるので、旧速度の区間は残しておく
+    if (isPlaying.value === true && context !== null && activePlaybackSession !== null) {
+        const session = activePlaybackSession;
+        const now = context.currentTime;
+        const fedSec = Math.min(durationSec.value, playbackOffsetSec.value + (now - playbackStartedAt.value) * playbackRate.value);
+        session.previousFeedSegments.push({
+            startedAt: playbackStartedAt.value,
+            offsetSec: playbackOffsetSec.value,
+            rate: playbackRate.value,
+            outputDelaySec: session.outputDelaySec,
+        });
+        playbackOffsetSec.value = fedSec;
+        playbackStartedAt.value = now;
+        // SoundTouch の定常の遅れは窓の長さで決まり、窓の長さは速度で変わる
+        // ただし処理器は 1 回の処理で入力と同じフレーム数までしか取り出さず、余った音はパイプに残し、足りない分は無音で埋める
+        // そのため再生中の遅れは、新しい速度の定常の遅れより長ければ減らずに残り、短ければ無音を挟んで新しい速度の値まで伸びる
+        // 新しい区間には、それまでの遅れと新しい速度の定常の遅れの長いほうを使い、旧速度の音を新速度の音が追い越さないようにする
+        // 等倍との間で切り替わる (SoundTouch の有無が変わる) ときは、下で再生グラフごと組み直すので、この値は使われない
+        session.outputDelaySec = session.soundTouchNode === null
+            ? 0
+            : Math.max(session.outputDelaySec, estimateSoundTouchOutputDelaySec(nextRate));
+        // 次の区間の音がもう出始めている区間は参照されないので捨てる
+        while (
+            session.previousFeedSegments.length > 1
+            && session.previousFeedSegments[1].startedAt + session.previousFeedSegments[1].outputDelaySec <= now
+        ) {
+            session.previousFeedSegments.shift();
+        }
     }
 
     playbackRate.value = nextRate;
+    // 現在の区間は playbackRate から読むので、新しい速度を入れてから今の位置を求める
+    if (isPlaying.value === true && context !== null && activePlaybackSession !== null) {
+        playheadSec.value = getPlaybackPositionSec(context.currentTime);
+    }
     if (activePlaybackSession !== null) {
         // 等倍と等倍以外の間で切り替わるときは SoundTouch の有無が変わるので、再生グラフを組み直す
         const hasSoundTouch = activePlaybackSession.soundTouchNode !== null;
@@ -626,10 +758,9 @@ export function setPlaybackRate(rate: number): void {
                 activePlaybackSession.soundTouchNode,
                 nextRate,
             );
-            // ソロの gain 予定はソース秒を再生速度で割った wall-clock に置く
-            // 速度だけ変えてグラフを組み直さないときは、いまの再生位置から予定を書き直す
+            // 速度だけ変えてグラフを組み直さないときは、旧速度で読み込み済みの音を含む区間の列から、今の時刻以降のソロの予定を書き直す
             if (isPlaying.value === true && context !== null) {
-                applySoloAutomation(activePlaybackSession.gain, playheadSec.value, context.currentTime);
+                applySoloAutomation(activePlaybackSession.gain, getFeedSegments(activePlaybackSession), context.currentTime);
             }
         }
     }

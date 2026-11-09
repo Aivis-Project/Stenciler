@@ -168,10 +168,10 @@ export const audioSourceSignal = signal<AudioBufferSourceNode | null>(null);
 /** 現在再生中の GainNode (ソロ再生のマスクをかける用) */
 export const audioGainSignal = signal<GainNode | null>(null);
 
-/** Web Audio 上で start() を呼び出した瞬間の context.currentTime */
+/** Web Audio 上で start() を呼び出した瞬間の context.currentTime。再生中に速度を変更したら、その瞬間の時刻で更新する */
 export const playbackStartedAt = signal(0);
 
-/** start() に渡した再生開始オフセット (秒) */
+/** start() に渡した再生開始オフセット (秒)。再生中に速度を変更したら、その瞬間に source が読んでいた位置で更新する */
 export const playbackOffsetSec = signal(0);
 
 /** UI 上のプレイヘッド位置 (秒)。再生中は rAF で常時更新される */

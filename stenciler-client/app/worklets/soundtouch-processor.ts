@@ -50,8 +50,8 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
         ];
     }
 
-    /** SoundTouch の DSP パイプ。`reset` で `clear()` する */
-    private readonly pipe: SoundTouch;
+    /** SoundTouch の DSP パイプ。`reset` で新しく作成する */
+    private pipe: SoundTouch;
     /** 入力をステレオへ並べる作業用バッファ */
     private samples: Float32Array;
     /** パイプから取り出したステレオを書き戻す作業用バッファ */
@@ -64,10 +64,9 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
         this.outputSamples = new Float32Array(256);
         this.port.onmessage = (event: MessageEvent) => {
             // シークでノードを繋ぎ直す前に、直前の位置の音をパイプから捨てる
+            // SoundTouch の clear() は時間伸縮の段が入力を写した内部のリングバッファを空にせず、直前の位置の音が新しい再生の頭に出てしまうので、パイプを新しく作成する
             if (event.data?.type === 'reset') {
-                this.pipe.clear();
-                this.pipe.inputBuffer.clear();
-                this.pipe.outputBuffer.clear();
+                this.pipe = new SoundTouch({ sampleRate });
                 this.samples.fill(0);
                 this.outputSamples.fill(0);
             }

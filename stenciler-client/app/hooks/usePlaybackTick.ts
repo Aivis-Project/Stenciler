@@ -5,12 +5,9 @@ import {
     audioContextSignal,
     durationSec,
     isPlaying,
-    playbackOffsetSec,
-    playbackRate,
-    playbackStartedAt,
     playheadSec,
 } from '~/stores/editor';
-import { syncScrollToPlayheadDuringPlayback } from '~/utils/playback';
+import { getPlaybackPositionSec, syncScrollToPlayheadDuringPlayback } from '~/utils/playback';
 import { endPushToTalk, extendActivePttRegions } from '~/utils/regions';
 
 
@@ -30,8 +27,8 @@ export function usePlaybackTick(): void {
             try {
                 const context = audioContextSignal.value;
                 if (isPlaying.value === true && context !== null) {
-                    const elapsedSec = (context.currentTime - playbackStartedAt.value) * playbackRate.value;
-                    const nextSec = Math.min(durationSec.value, playbackOffsetSec.value + elapsedSec);
+                    // SoundTouch で遅れて出る音に合わせ、いま聞こえている位置を表示する
+                    const nextSec = getPlaybackPositionSec(context.currentTime);
                     playheadSec.value = nextSec;
 
                     syncScrollToPlayheadDuringPlayback();
