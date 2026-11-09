@@ -109,9 +109,11 @@ async function ensureSoundTouchRegistered(context: AudioContext): Promise<void> 
 /**
  * 等倍以外の速度で再生するときだけ SoundTouch を経由する。
  * 等倍では SoundTouch の内部バッファ (実測で 2000〜4000 フレーム、44.1kHz で 45〜90ms) の分だけ音が再生位置より遅れるため、素通しにする
+ * AudioWorklet は https か localhost の安全なコンテキストでしか使えず、LAN 内の別のマシンから http で開くと AudioContext の audioWorklet が定義されない (AudioWorkletNode のコンストラクタ自体は見えるので、そちらでは判定できない)。
+ * その場合は SoundTouch を経由せず、source の playbackRate だけで速度を変えて再生を続ける (速度に合わせてピッチも変わる)。
  */
 function shouldUseSoundTouch(rate: number): boolean {
-    return Math.abs(rate - 1.0) > 1e-6;
+    return Math.abs(rate - 1.0) > 1e-6 && 'audioWorklet' in BaseAudioContext.prototype;
 }
 
 
