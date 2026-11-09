@@ -6,6 +6,7 @@ import {
     activeKeyRegions,
     durationSec,
     isEditorReady,
+    isExportDialogOpen,
     isPreprocessDialogOpen,
     isReturnStartDialogOpen,
     isShortcutDialogOpen,
@@ -95,6 +96,7 @@ export function useEditorShortcuts(): void {
             || isPreprocessDialogOpen.value === true
             || isReturnStartDialogOpen.value === true
             || isShortcutDialogOpen.value === true
+            || isExportDialogOpen.value === true
         );
 
         /** 文字入力のためにショートカットを譲るべき要素か (range スライダー等は含めない) */
@@ -109,7 +111,7 @@ export function useEditorShortcuts(): void {
                 return true;
             }
             if (target instanceof HTMLInputElement) {
-                // ズーム用 range や HeroUI Slider 内の input[type=range] は DAW ショートカットを優先する
+                // ズーム用 range や HeroUI Slider 内の input[type=range] は DAW ショートカットを優先する (矢印キーではスライダーの値を変えず、シークだけを行う)
                 const nonTextInputTypes = new Set([
                     'button',
                     'checkbox',
@@ -239,6 +241,9 @@ export function useEditorShortcuts(): void {
             // ***** 矢印キーシーク *****
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
+                // HeroUI (react-aria) の Slider は defaultPrevented を見ずに値を変えるため、capture 段階で伝播も止める
+                // 止めないと、速度やズームのスライダーにフォーカスがあるときに、シークと同時にスライダーの値も変わってしまう
+                event.stopPropagation();
                 // Ctrl/Cmd + Shift + 左右: プロジェクト先頭 / 末尾へ移動
                 if (isMeta === true && event.shiftKey === true) {
                     stopArrowHoldSeek();
