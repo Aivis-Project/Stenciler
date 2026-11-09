@@ -1845,6 +1845,7 @@ var SoundTouch = class {
 
 // app/worklets/soundtouch-processor.ts
 var PROCESSOR_NAME = "stenciler-soundtouch-processor";
+var FLUSH_DURATION_SEC = 0.5;
 var StencilerSoundTouchProcessor = class extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
@@ -1864,38 +1865,52 @@ var StencilerSoundTouchProcessor = class extends AudioWorkletProcessor {
       }
     ];
   }
-  /** SoundTouch の DSP パイプ。\`reset\` で \`clear()\` する */
+  /** SoundTouch の DSP パイプ。\`reset\` で新しく作成する */
   pipe;
   /** 入力をステレオへ並べる作業用バッファ */
   samples;
   /** パイプから取り出したステレオを書き戻す作業用バッファ */
   outputSamples;
+  /** 入力が途切れたときにパイプへ流す無音 */
+  silence;
+  /** 入力が途切れた後に、パイプに残った音を押し出すために無音を流せる残りのフレーム数。入力がある間は満タンに保ち、\`reset\` で 0 にする */
+  flushFrameBudget;
   constructor() {
     super();
     this.pipe = new SoundTouch({ sampleRate });
     this.samples = new Float32Array(256);
     this.outputSamples = new Float32Array(256);
+    this.silence = new Float32Array(128);
+    this.flushFrameBudget = 0;
     this.port.onmessage = (event) => {
       if (event.data?.type === "reset") {
-        this.pipe.clear();
-        this.pipe.inputBuffer.clear();
-        this.pipe.outputBuffer.clear();
+        this.pipe = new SoundTouch({ sampleRate });
         this.samples.fill(0);
         this.outputSamples.fill(0);
+        this.flushFrameBudget = 0;
       }
     };
   }
   process(inputs, outputs, parameters) {
     const input = inputs[0];
     const output = outputs[0];
-    if (input === void 0 || input.length === 0 || output === void 0 || output[0] === void 0) {
+    if (output === void 0 || output[0] === void 0) {
       return true;
     }
-    const leftInput = input[0];
-    if (leftInput === void 0) {
-      return true;
+    let leftInput = input !== void 0 && input.length > 0 ? input[0] : void 0;
+    if (leftInput !== void 0) {
+      this.flushFrameBudget = sampleRate * FLUSH_DURATION_SEC;
+    } else {
+      if (this.flushFrameBudget <= 0) {
+        return true;
+      }
+      if (this.silence.length !== output[0].length) {
+        this.silence = new Float32Array(output[0].length);
+      }
+      leftInput = this.silence;
+      this.flushFrameBudget -= leftInput.length;
     }
-    const rightInput = input.length > 1 && input[1] !== void 0 ? input[1] : leftInput;
+    const rightInput = input !== void 0 && input.length > 1 && input[1] !== void 0 ? input[1] : leftInput;
     const leftOutput = output[0];
     const rightOutput = output.length > 1 && output[1] !== void 0 ? output[1] : void 0;
     const isStereoOutput = rightOutput !== void 0 && rightOutput !== leftOutput;
