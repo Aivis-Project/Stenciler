@@ -62,8 +62,13 @@ type PlaybackSession = {
     outputDelaySec: number;
     /** 再生中の速度変更より前の区間 (古い順)。遅れの分だけ前の時刻に出ている音は、変更前の速度で読んだ音なので残しておく */
     previousFeedSegments: PlaybackFeedSegment[];
+    /** source が末尾まで読み終えたか。SoundTouch に残った音が出終わるまでは再生中のまま保つ */
+    hasSourceEnded: boolean;
     isDisposed: boolean;
 };
+
+/** 末尾で SoundTouch の残りの音を待つときに、遅れに上乗せする余裕 (秒)。遅れは音声の内容で前後に揺れるので、揺れの分を見込む */
+const SOUNDTOUCH_TAIL_MARGIN_SEC = 0.1;
 
 /** 現在の再生を構成する Web Audio ノード一式 */
 let activePlaybackSession: PlaybackSession | null = null;
@@ -128,7 +133,7 @@ async function ensureSoundTouchRegistered(context: AudioContext): Promise<void> 
 
 /**
  * 等倍以外の速度で再生するときだけ SoundTouch を経由する。
- * 等倍では SoundTouch の内部バッファ (実測で 2000〜4000 フレーム、44.1kHz で 45〜90ms) の分だけ音が再生位置より遅れるため、素通しにする
+ * 等倍では SoundTouch の内部バッファ (0.1 秒前後) の分だけ音が遅れて操作への反応も遅くなるだけなので、素通しにする
  * AudioWorklet は https か localhost の安全なコンテキストでしか使えず、LAN 内の別のマシンから http で開くと AudioContext の audioWorklet が定義されない (AudioWorkletNode のコンストラクタ自体は見えるので、そちらでは判定できない)。
  * その場合は SoundTouch を経由せず、source の playbackRate だけで速度を変えて再生を続ける (速度に合わせてピッチも変わる)。
  */
@@ -461,6 +466,7 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
         gain,
         outputDelaySec,
         previousFeedSegments: [],
+        hasSourceEnded: false,
         isDisposed: false,
     };
     try {
@@ -481,9 +487,23 @@ export async function startPlayback(offsetSec?: number): Promise<void> {
             if (activePlaybackSession !== session || playbackGeneration !== requestedGeneration) {
                 return;
             }
-            disposePlaybackSession(session, false);
-            isPlaying.value = false;
-            isPaused.value = true;
+            session.hasSourceEnded = true;
+            const finishPlayback = () => {
+                // 待っている間にシーク・停止・再生のやり直しがあれば、そちらの再生状態を変更しない
+                if (activePlaybackSession !== session || playbackGeneration !== requestedGeneration) {
+                    return;
+                }
+                disposePlaybackSession(session, false);
+                isPlaying.value = false;
+                isPaused.value = true;
+            };
+            // source が末尾まで読み終えても、SoundTouch の内部バッファには遅れの分の音が残っている
+            // すぐに切断すると末尾の音が鳴らないので、残りが出終わるまで待ってから再生を終える
+            if (session.soundTouchNode === null) {
+                finishPlayback();
+            } else {
+                window.setTimeout(finishPlayback, (session.outputDelaySec + SOUNDTOUCH_TAIL_MARGIN_SEC) * 1000);
+            }
         };
     } catch (error) {
         // 接続や自動化の途中で失敗しても、部分的に作成した再生グラフを残さない
@@ -749,7 +769,8 @@ export function setPlaybackRate(rate: number): void {
         // 等倍と等倍以外の間で切り替わるときは SoundTouch の有無が変わるので、再生グラフを組み直す
         const hasSoundTouch = activePlaybackSession.soundTouchNode !== null;
         if (hasSoundTouch !== shouldUseSoundTouch(nextRate)) {
-            if (isPlaying.value === true) {
+            // 末尾まで読み終えて残りの音を待っている間は組み直さない (末尾から組み直すと先頭へ戻って再生が始まってしまう)
+            if (isPlaying.value === true && activePlaybackSession.hasSourceEnded === false) {
                 void startPlayback(playheadSec.value).catch(handlePlaybackStartFailure);
             }
         } else {

@@ -24,6 +24,9 @@ interface AudioParamDescriptor {
 /** playback.ts の `SOUNDTOUCH_PROCESSOR_NAME` と同じ文字列 */
 const PROCESSOR_NAME = 'stenciler-soundtouch-processor';
 
+/** 入力が途切れた後に無音を流し続ける長さ (秒)。パイプの遅れ (0.1 秒前後) より長くし、残りの音を確実に出し切る */
+const FLUSH_DURATION_SEC = 0.5;
+
 
 /**
  * 等倍以外の再生でピッチを保つ SoundTouch 処理器。
@@ -56,12 +59,18 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
     private samples: Float32Array;
     /** パイプから取り出したステレオを書き戻す作業用バッファ */
     private outputSamples: Float32Array;
+    /** 入力が途切れたときにパイプへ流す無音 */
+    private silence: Float32Array;
+    /** 入力が途切れた後に、パイプに残った音を押し出すために無音を流せる残りのフレーム数。入力がある間は満タンに保ち、`reset` で 0 にする */
+    private flushFrameBudget: number;
 
     constructor() {
         super();
         this.pipe = new SoundTouch({ sampleRate });
         this.samples = new Float32Array(256);
         this.outputSamples = new Float32Array(256);
+        this.silence = new Float32Array(128);
+        this.flushFrameBudget = 0;
         this.port.onmessage = (event: MessageEvent) => {
             // シークでノードを繋ぎ直す前に、直前の位置の音をパイプから捨てる
             // SoundTouch の clear() は時間伸縮の段が入力を写した内部のリングバッファを空にせず、直前の位置の音が新しい再生の頭に出てしまうので、パイプを新しく作成する
@@ -69,6 +78,7 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
                 this.pipe = new SoundTouch({ sampleRate });
                 this.samples.fill(0);
                 this.outputSamples.fill(0);
+                this.flushFrameBudget = 0;
             }
         };
     }
@@ -77,15 +87,26 @@ class StencilerSoundTouchProcessor extends AudioWorkletProcessor {
         const input = inputs[0];
         const output = outputs[0];
         // 切断中も処理器は残す。false を返すと破棄され、次の再生開始でまた増える
-        if (input === undefined || input.length === 0 || output === undefined || output[0] === undefined) {
+        if (output === undefined || output[0] === undefined) {
             return true;
         }
 
-        const leftInput = input[0];
-        if (leftInput === undefined) {
-            return true;
+        // source が末尾まで再生し終えると入力が空になるが、パイプには遅れの分の音が残っている
+        // 入力が途切れた後もしばらくは無音を流してパイプを進め、残りの音を出し切る
+        let leftInput = input !== undefined && input.length > 0 ? input[0] : undefined;
+        if (leftInput !== undefined) {
+            this.flushFrameBudget = sampleRate * FLUSH_DURATION_SEC;
+        } else {
+            if (this.flushFrameBudget <= 0) {
+                return true;
+            }
+            if (this.silence.length !== output[0].length) {
+                this.silence = new Float32Array(output[0].length);
+            }
+            leftInput = this.silence;
+            this.flushFrameBudget -= leftInput.length;
         }
-        const rightInput = input.length > 1 && input[1] !== undefined ? input[1] : leftInput;
+        const rightInput = input !== undefined && input.length > 1 && input[1] !== undefined ? input[1] : leftInput;
         const leftOutput = output[0];
         const rightOutput = output.length > 1 && output[1] !== undefined ? output[1] : undefined;
         // 出力が 1ch だと左右が同じバッファになり、右を後から書くと左が消える
