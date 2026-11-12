@@ -2,6 +2,9 @@
 name = "stenciler"
 version = "0.1.0"
 description = "Stenciler: A browser-based DAW UI designed for marking the intervals of each speaker's utterances in audio"
+readme = "Readme.md"
+license = "MIT"
+license-files = ["License.txt"]
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "anime-speaker-embedding",
@@ -31,6 +34,14 @@ dev = [
 
 [project.scripts]
 stenciler = "stenciler.__main__:cli"
+
+[tool.taskipy.tasks]
+serve = "python -m stenciler"
+dev = "python -m stenciler --reload"
+lint = "ruff check --fix . ; pyright"
+format = "ruff format ."
+typecheck = "pyright"
+test = "pytest"
 
 [build-system]
 requires = ["uv_build>=0.11.24,<0.12.0"]
@@ -63,14 +74,6 @@ torchaudio = [
 name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
-
-[tool.taskipy.tasks]
-serve = "python -m stenciler"
-dev = "python -m stenciler --reload"
-lint = "ruff check --fix . ; pyright"
-format = "ruff format ."
-typecheck = "pyright"
-test = "pytest"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -109,13 +112,10 @@ indent-style = "space"
 [tool.pyright]
 # Python バージョンを指定
 pythonVersion = "3.13"
-# Pyright 実行時に .venv/ を確実に参照させる
-# この設定によりエディタ以外の環境から Pyright を実行した際も仮想環境の依存関係を確実に解決できる
+# プロジェクトの仮想環境を参照する
 venvPath = "."
 venv = ".venv"
-# TypeCheckingMode を strict に設定（VSCode の設定と同等）
 typeCheckingMode = "strict"
-# プロジェクトルートを指定
 pythonPlatform = "All"
 # 除外するパス
 exclude = [
@@ -124,7 +124,7 @@ exclude = [
     "**/.*",
     "**/.venv",
 ]
-# VSCode の settings.json の diagnosticSeverityOverrides に対応する設定
+# Pyright/Pylance の型チェックのうち、いくつかのエラー報告を抑制する
 reportConstantRedefinition = "none"
 reportDeprecated = "warning"
 reportMissingTypeStubs = "none"
