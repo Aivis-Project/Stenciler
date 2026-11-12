@@ -1,5 +1,8 @@
 # Stenciler
 
+> [!NOTE]  
+> Stenciler は Aivis Project の公式サポート対象の製品ではありません。
+
 ## Development
 
 ### Client
