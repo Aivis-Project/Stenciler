@@ -5,6 +5,7 @@
 
 import tracemalloc
 from collections.abc import Callable
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from numpy.typing import NDArray
 
 from stenciler.schemas import AudioEventSegment, RegionPayload
 from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, COMPETITOR_SPEAKER_PREFIX, SpeakerAssignment
+from stenciler.speakers.judgement import SpeakerRegionJudgement
 from tests.conftest import unit
 
 
@@ -395,9 +397,6 @@ class TestProposeRegionsWithUncertainSegments:
     def test_uncertain_fragment_inside_a_sentence_joins_the_sentence(
         self, monkeypatch: pytest.MonkeyPatch, speaker_centers: dict[str, NDArray[np.float32]]
     ) -> None:
-        from unittest.mock import patch
-
-        from stenciler.speakers.judgement import SpeakerRegionJudgement
 
         # 文の途中の短い言葉が票の拮抗で捨てられると、言葉が抜け、前後の発話もそこで割れていた
         # a にわずかに寄った声 (最も票を集めるのは a だが、票の差は小さい)

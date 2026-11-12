@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
 
-
-if TYPE_CHECKING:
-    from stenciler.speakers.assignment import AnchorPool
+from stenciler.speakers.assignment import (
+    ASSIGN_TRUST_HIGH_MARGIN,
+    CLUSTERING_SAMPLE_RATE_HZ,
+    AnchorPool,
+    SpeakerAssignment,
+)
 
 
 type RangeEmbeddingProvider = Callable[[NDArray[np.float32], list[tuple[float, float]]], NDArray[np.float32]]
@@ -61,8 +63,6 @@ class SpeechBoundaries:
         Returns:
             list[float]: 谷の時刻 (深い順に最大 VALLEY_MAX_CANDIDATES 件、その後時系列順)
         """
-
-        from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ
 
         window_samples = max(1, round(CLUSTERING_SAMPLE_RATE_HZ * VALLEY_WINDOW_SECONDS))
         start_index = max(0, round(start_sec * CLUSTERING_SAMPLE_RATE_HZ))
@@ -128,8 +128,6 @@ class SpeechBoundaries:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
         """
 
-        from stenciler.speakers.assignment import SpeakerAssignment
-
         if embed_ranges is None:
             embed_ranges = SpeakerAssignment.embed_ranges
         valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
@@ -178,9 +176,6 @@ class SpeechBoundaries:
 
         # 短い断片で票の差が小さいものは、境目を置かずに隣の長い断片へ含め、含めた断片を改めて投票にかける
         # 短い断片は埋め込みが安定せず、語尾や語頭の息で別の話者の票を集めやすい。票の差が大きい (確信度 high の) 断片は、短い相槌の交代として残す
-        # assignment.py が boundaries.py を読み込むので、循環を避けて関数内で読み込む
-        from stenciler.speakers.assignment import ASSIGN_TRUST_HIGH_MARGIN
-
         while len(fragments) > 1:
             candidates: list[tuple[float, int, int]] = []
             for index, (fragment_start_sec, fragment_end_sec, speaker_id, margin, _similarity) in enumerate(fragments):
