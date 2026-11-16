@@ -142,38 +142,44 @@ class AudioToolsLoudness:
         audio = audio[None, :, None]
 
         # Apply the AudioTools CPU filters in the original order with clamp disabled.
-        for filter_parameters in (
-            (4.0, 1.0 / np.sqrt(2.0), 1500.0, 'high_shelf'),
-            (0.0, 0.5, 38.0, 'high_pass'),
-        ):
-            denominator, numerator = cls._filter_coefficients(
-                gain_db=filter_parameters[0],
-                quality_factor=filter_parameters[1],
-                frequency=filter_parameters[2],
-                sample_rate=sample_rate,
-                filter_type=filter_parameters[3],
-            )
-            filtered = torchaudio.functional.lfilter(
-                audio.permute(0, 2, 1),
-                denominator,
-                numerator,
-                clamp=False,
-            )
-            audio = filtered.permute(0, 2, 1)
+        # The oneDNN path of the three-tap conv1d inside lfilter allocates about ten times the signal length,
+        # while the native path yields identical values with far less memory and time on long recordings.
+        with torch.backends.mkldnn.flags(enabled=False):
+            for filter_parameters in (
+                (4.0, 1.0 / np.sqrt(2.0), 1500.0, 'high_shelf'),
+                (0.0, 0.5, 38.0, 'high_pass'),
+            ):
+                denominator, numerator = cls._filter_coefficients(
+                    gain_db=filter_parameters[0],
+                    quality_factor=filter_parameters[1],
+                    frequency=filter_parameters[2],
+                    sample_rate=sample_rate,
+                    filter_type=filter_parameters[3],
+                )
+                # Keep only one reference to the filtered signal so the previous stage can be freed as soon as possible.
+                audio = torchaudio.functional.lfilter(
+                    audio.permute(0, 2, 1),
+                    denominator,
+                    numerator,
+                    clamp=False,
+                ).permute(0, 2, 1)
 
         # Match julius.core.unfold by including the final samples in at least one window.
         block_samples = int(0.4 * sample_rate)
         step_samples = int(block_samples * 0.25)
         frame_count = math.ceil((max(audio.shape[1], block_samples) - block_samples) / step_samples) + 1
         target_samples = (frame_count - 1) * step_samples + block_samples
-        padded = F.pad(audio.permute(0, 2, 1), (0, target_samples - audio.shape[1])).contiguous()
-        windows = padded.as_strided(
-            (padded.shape[0], padded.shape[1], frame_count, block_samples),
-            (padded.stride(0), padded.stride(1), step_samples, 1),
+        # Square the samples before forming the overlapping windows. Squaring the windows instead materializes every
+        # sample four times; each window still sums the same squared values in the same order.
+        squared = F.pad(audio.permute(0, 2, 1), (0, target_samples - audio.shape[1])).contiguous().square()
+        del audio
+        windows = squared.as_strided(
+            (squared.shape[0], squared.shape[1], frame_count, block_samples),
+            (squared.stride(0), squared.stride(1), step_samples, 1),
         ).transpose(-1, -2)
 
         # Apply the AudioTools absolute and relative gates using the original comparisons.
-        energy = windows.square().sum(2) / float(block_samples)
+        energy = windows.sum(2) / float(block_samples)
         block_loudness = -0.691 + 10.0 * torch.log10(energy)
         absolute_mask = block_loudness > cls.MIN_LOUDNESS
         absolute_energy = energy.masked_fill(~absolute_mask, 0.0)

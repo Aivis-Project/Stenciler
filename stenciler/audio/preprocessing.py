@@ -74,7 +74,8 @@ class AudioPreprocessing:
 
         if bool(np.all(np.isfinite(audio))) is False:
             raise ValueError('Audio contains non-finite samples.')
-        return float(AudioToolsLoudness.measure(torch.from_numpy(np.array(audio, dtype=np.float32)), sample_rate))
+        # 測定器は入力を書き換えないので、float32 の入力は複製せずにそのまま渡す
+        return float(AudioToolsLoudness.measure(torch.from_numpy(np.asarray(audio, dtype=np.float32)), sample_rate))
 
     @staticmethod
     def is_measurable_loudness(loudness: float) -> bool:
@@ -129,9 +130,19 @@ class AudioPreprocessing:
         loudness = AudioPreprocessing.measure_loudness(audio, sample_rate)
         if AudioPreprocessing.is_measurable_loudness(loudness) is False:
             return audio.astype(np.float32)
-        return AudioToolsLoudness.normalize(
-            torch.from_numpy(np.array(audio, dtype=np.float32)), sample_rate, AudioPreprocessing.TARGET_LOUDNESS_LUFS
-        ).numpy()
+
+        # AudioToolsLoudness.normalize() と同じ計算を、上で測った値を使い回して行う
+        # normalize() は内部でもう一度全体を測るので、長い音声では測定のメモリと時間が倍になる
+        gain = torch.exp(
+            (torch.tensor(AudioPreprocessing.TARGET_LOUDNESS_LUFS) - loudness) * AudioToolsLoudness.GAIN_FACTOR
+        )
+        normalized = torch.from_numpy(np.asarray(audio, dtype=np.float32)) * gain
+        # ピークが 1.0 を超える場合だけ全体を縮める。絶対値の最大は最小値と最大値から求め、全長の絶対値の配列を作らない
+        minimum, maximum = torch.aminmax(normalized)
+        peak = torch.maximum(-minimum, maximum)
+        if bool(torch.isfinite(peak)) is True and bool(peak > 1.0) is True:
+            normalized /= peak
+        return normalized.numpy()
 
     @staticmethod
     def normalize_continuous_speech(

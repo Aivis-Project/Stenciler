@@ -4,9 +4,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
+import kaldi_native_fbank as knf
 import numpy as np
 import torch
 from fireredvad import FireRedAed, FireRedAedConfig, FireRedVad, FireRedVadConfig
+from fireredvad.core.audio_feat import AudioFeat
 from huggingface_hub import snapshot_download
 from numpy.typing import NDArray
 
@@ -58,6 +60,84 @@ SPEECH_BOUNDARY_FLOOR_MARGIN_DB = 10.0
 SPEECH_BOUNDARY_ABSOLUTE_FLOOR_DBFS = -60.0
 ## 境界を伸ばす最大の長さ (秒)。この範囲で無音に落ちなければ BGM などが続いているとみなして伸ばさない
 SPEECH_BOUNDARY_MAX_EXTENSION_SECONDS = 1.5
+## 窓ごとの RMS を一度に計算する窓の数。全長を float64 へ広げると音声の4倍のメモリを使うので、この単位で区切って求める
+## 窓ごとの平均は窓の中だけで閉じた計算なので、区切り方を変えても値は変わらない
+SPEECH_BOUNDARY_RMS_CHUNK_WINDOWS = 60000
+
+# 検出器の特徴量抽出へ一度に渡すサンプル数 (16kHz で 60 秒)
+# 特徴量抽出器は波形を Python のリストで受け取るので、全長を一度に渡すとサンプル数に比例した巨大なリストができる
+FEATURE_CHUNK_SAMPLES = 16000 * 60
+
+# 波形を int16 PCM 相当へ変換するときに一度に処理するサンプル数
+# 全長の一時配列を何本も作らないよう、この単位で変換して出力先へ書き込む
+INT16_CONVERSION_CHUNK_SAMPLES = 16000 * 60
+
+
+class FireRedFeatureExtraction:
+    """
+    FireRedVAD の検出器 (FireRedAed / FireRedVad) が使う fbank 特徴量と CMVN を、全長の波形を一度に展開せずに求める。
+    """
+
+    def __init__(self, audio_feat: AudioFeat) -> None:
+        """
+        Args:
+            audio_feat (AudioFeat): 検出器が読み込み時に組み立てた特徴量抽出器。fbank の設定と CMVN の統計量を引き継ぐ
+        """
+
+        # fbank の設定 (kaldi_native_fbank.FbankOptions)。extract() が OnlineFbank を作るたびに使う
+        # 検出器の読み込み時に組み立てた設定をそのまま使い、特徴量の定義を検出器の研究実装と揃える
+        self.fbank_options = audio_feat.fbank.opts
+        # CMVN の平均と逆標準偏差 (float64)。extract() が fbank 特徴量の正規化に使う。CMVN を使わない検出器では None
+        self.cmvn_means: NDArray[np.float64] | None = None
+        self.cmvn_inverse_std_variances: NDArray[np.float64] | None = None
+        if audio_feat.cmvn is not None:
+            self.cmvn_means = audio_feat.cmvn.means
+            self.cmvn_inverse_std_variances = audio_feat.cmvn.inverse_std_variances
+
+    def extract(self, audio: NDArray[np.int16]) -> tuple[torch.Tensor, float]:
+        """
+        16kHz の int16 PCM 波形から、検出器へ渡す特徴量を求める。
+
+        検出器の研究実装は全長の波形を Python のリストへ変換して fbank に渡し、フレームを1つずつ配列にしてから積み上げ、CMVN を float64 の全長の配列で計算する。
+        長い音声ではこの中間データが音声の何十倍ものメモリになるので、波形を FEATURE_CHUNK_SAMPLES ずつ同じ fbank に渡し、出来上がったフレームを取り出しては捨てる。
+        fbank は各フレームを自分の窓の中のサンプルだけから計算し、CMVN もフレームごとの計算なので、区切って求めても研究実装と同じ値になる。
+
+        Args:
+            audio (NDArray[np.int16]): 16kHz mono の int16 PCM 波形
+
+        Returns:
+            tuple[torch.Tensor, float]: (フレーム数, mel のビン数) の float32 特徴量と、音声の長さ (秒)
+        """
+
+        sample_rate = AudioIO.MODEL_SAMPLE_RATE_HZ
+        duration_sec = audio.shape[0] / sample_rate
+
+        # 研究実装と同じく、推論時はディザを掛けない
+        self.fbank_options.frame_opts.dither = 0.0
+        fbank = knf.OnlineFbank(self.fbank_options)
+
+        # 波形を区切って渡し、そのたびに出来上がったフレームを取り出して fbank の内部から捨てる
+        # フレームの番号は捨てた後も通し番号のままなので、取り出し済みの数から続きを読む
+        feature_chunks: list[NDArray[np.float32]] = []
+        read_frame_count = 0
+        for chunk_start in range(0, audio.shape[0], FEATURE_CHUNK_SAMPLES):
+            fbank.accept_waveform(sample_rate, audio[chunk_start : chunk_start + FEATURE_CHUNK_SAMPLES].tolist())
+            ready_frame_count = fbank.num_frames_ready
+            if ready_frame_count == read_frame_count:
+                continue
+            frames = np.stack([fbank.get_frame(index) for index in range(read_frame_count, ready_frame_count)])
+            fbank.pop(ready_frame_count - read_frame_count)
+            read_frame_count = ready_frame_count
+
+            # CMVN は研究実装と同じく float64 で計算し、最後に float32 へ丸める
+            if self.cmvn_means is not None and self.cmvn_inverse_std_variances is not None:
+                frames = ((frames - self.cmvn_means) * self.cmvn_inverse_std_variances).astype(np.float32)
+            feature_chunks.append(frames.astype(np.float32, copy=False))
+
+        # フレームが1つも取れない短い入力は、研究実装と同じく (0, mel のビン数) の特徴量にする
+        if len(feature_chunks) == 0:
+            return torch.zeros((0, self.fbank_options.mel_opts.num_bins), dtype=torch.float32), duration_sec
+        return torch.from_numpy(np.concatenate(feature_chunks)), duration_sec
 
 
 class AudioEventDetection:
@@ -85,11 +165,18 @@ class AudioEventDetection:
         decision_audio = AudioPreprocessing.normalize_loudness(decision_audio, AudioIO.MODEL_SAMPLE_RATE_HZ)
 
         # FireRedAed の研究実装に合わせ、16kHz float32 を int16 PCM 相当に変換して渡す
-        int16_audio = np.clip(decision_audio, -1.0, 1.0)
-        int16_audio = (int16_audio * 32767.0).astype(np.int16)
+        # 全長の float32 の一時配列を作らないよう、区切って変換しながら int16 の出力先へ書き込む
+        int16_audio = np.empty(len(decision_audio), dtype=np.int16)
+        for chunk_start in range(0, len(decision_audio), INT16_CONVERSION_CHUNK_SAMPLES):
+            chunk_end = chunk_start + INT16_CONVERSION_CHUNK_SAMPLES
+            scaled_chunk = np.clip(decision_audio[chunk_start:chunk_end], -1.0, 1.0)
+            scaled_chunk *= 32767.0
+            int16_audio[chunk_start:chunk_end] = scaled_chunk.astype(np.int16)
 
         detector = AudioEventDetection._create_firered_aed()
         result, probs = detector.detect(int16_audio)
+        # int16 の波形は検出器の入力にだけ使う。以降の判定し直しと境界の伸長は float32 の波形を使うので、ここで手放す
+        del int16_audio
         payload = cast(dict[str, Any], result)
         timestamps_by_event = cast(dict[str, list[tuple[float, float]]], payload['event2timestamps'])
         # probs は (フレーム数, イベント種別数) の並びで、列の順序は検出器の IDX2EVENT と一致する
@@ -277,7 +364,14 @@ class AudioEventDetection:
         if window_count == 0:
             return segments
         windowed_audio = audio[: window_count * window_samples].reshape(window_count, window_samples)
-        window_rms_db = 20.0 * np.log10(np.sqrt(np.mean(windowed_audio.astype(np.float64) ** 2, axis=1)) + 1e-9)
+        # 二乗平均は float64 で求めるが、全長を一度に float64 へ広げず SPEECH_BOUNDARY_RMS_CHUNK_WINDOWS 窓ずつ計算する
+        window_mean_squares = np.empty(window_count, dtype=np.float64)
+        for chunk_start in range(0, window_count, SPEECH_BOUNDARY_RMS_CHUNK_WINDOWS):
+            chunk_end = chunk_start + SPEECH_BOUNDARY_RMS_CHUNK_WINDOWS
+            window_mean_squares[chunk_start:chunk_end] = np.mean(
+                windowed_audio[chunk_start:chunk_end].astype(np.float64) ** 2, axis=1
+            )
+        window_rms_db = 20.0 * np.log10(np.sqrt(window_mean_squares) + 1e-9)
 
         # 境界は窓の番号で扱い、最後に秒へ戻す
         # 探索範囲の上限・下限には発話以外のイベントも含め、歌唱や音楽の中へ発話を伸ばさない
@@ -515,7 +609,10 @@ class AudioEventDetection:
             min_silence_frame=DETECTION_MIN_SILENCE_FRAMES,
             merge_silence_frame=0,
         )
-        return FireRedAed.from_pretrained(str(model_dir), config)
+        detector = FireRedAed.from_pretrained(str(model_dir), config)
+        # 特徴量抽出だけを、同じ値を少ないメモリで求める実装へ差し替える (理由は FireRedFeatureExtraction を参照)
+        detector.audio_feat = FireRedFeatureExtraction(detector.audio_feat)
+        return detector
 
     @staticmethod
     @lru_cache(maxsize=1)
@@ -543,4 +640,7 @@ class AudioEventDetection:
             min_silence_frame=DETECTION_MIN_SILENCE_FRAMES,
             merge_silence_frame=0,
         )
-        return FireRedVad.from_pretrained(str(model_dir), config)
+        detector = FireRedVad.from_pretrained(str(model_dir), config)
+        # 音響イベント検出器と同じく、特徴量抽出を同じ値を少ないメモリで求める実装へ差し替える
+        detector.audio_feat = FireRedFeatureExtraction(detector.audio_feat)
+        return detector

@@ -9,8 +9,11 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "anime-speaker-embedding",
     "fastapi",
-    "fireredvad>=0.0.2",
+    # 長い音声の特徴量抽出をメモリを抑えて行うため、検出器の内部の特徴量抽出器 (fireredvad.core.audio_feat) を差し替えている
+    # 内部の構造に依存するので版を固定し、上げるときは差し替えが同じ特徴量を返すかを確認してから上げる
+    "fireredvad==0.0.2",
     "huggingface-hub>=1.19.0",
+    "kaldi-native-fbank>=1.22.3",
     "librosa>=0.11.0",
     "python-multipart>=0.0.32",
     "soundfile>=0.13.0",
