@@ -29,12 +29,10 @@ DIARIZATION_FRAME_SECONDS = 0.01
 DIARIZATION_WINDOW_SECONDS = 600.0
 # 区間内で最も強い話者の確率の平均がこれ未満なら、モデルがその区間を発話と見ていないので、どの塊にも入れない
 VOICE_MIN_ACTIVITY = 0.3
-# 塊の平均埋め込みと、手動アンカーの話者ごとの上位 3 件との cosine の平均の最大値がこれ未満なら、アンカーのどの話者でもない声とみなす
+# 塊の平均埋め込みと、最も近い手動アンカーとの cosine がこれ未満なら、アンカーのどの話者でもない声とみなす
 # 1 区間の埋め込みは雑音が大きく主要話者とモブの類似度が重なるが、塊で平均すると分かれる
 # 値は話者分けで純度を優先するときの類似度下限と同じにし、区間の割当と塊の判定で「似ている」の基準を揃える
 UNKNOWN_VOICE_SIMILARITY_FLOOR = 0.4
-# 塊とアンカーを照合するときに、話者ごとに平均を取るアンカーの上位件数 (区間の割当で類似度下限に使う値と同じ)
-UNKNOWN_VOICE_TOP_ANCHORS = 3
 
 
 @dataclass(frozen=True)
@@ -314,10 +312,9 @@ class UnknownVoiceDetection:
             if norm == 0.0:
                 continue
             pooled = pooled / norm
-            # 区間の割当の類似度下限と同じく、話者ごとに上位のアンカーとの cosine を平均し、最も近い話者の値で判定する
-            best_similarity = max(
-                float(np.sort(matrix @ pooled)[::-1][:UNKNOWN_VOICE_TOP_ANCHORS].mean()) for matrix in anchor_matrices
-            )
+            # 区間の割当の類似度下限と同じく、最も近いアンカーとの cosine で判定する
+            # 話者ごとに上位のアンカーを平均すると、同じ話者の別の演技や、1人の話者に入った別の声のアンカーで値が下がり、手本のある声まで未知の声になる
+            best_similarity = max(float(np.max(matrix @ pooled)) for matrix in anchor_matrices)
             if best_similarity < similarity_floor:
                 unknown_clusters.add(key)
         return unknown_clusters

@@ -61,7 +61,7 @@ ASSIGN_MAX_ROUNDS = 8
 ASSIGN_GROWTH_FACTOR = 2
 ASSIGN_MIN_GROWTH = 4
 
-# 割当先アンカーの上位 3 件との cosine の平均に課す絶対下限
+# 割当先の話者のアンカーのうち、投票に入った最も近いものとの cosine に課す絶対下限
 # 投票の margin は相対値なので、どの話者にも似ていない区間 (まだアンカーのない話者・モブ) でも既知の話者へ押し込まれる
 # 下限を設けると未登場話者の区間を未割当に落とせる。Stenciler の既定は 0.0 (人が確認するので再現率を優先し、未登場話者は人がアンカーを足すことで解消する)
 # 学習データの採掘のように純度を優先する用途では 0.4 程度を渡す
@@ -99,7 +99,7 @@ class SegmentAssignment:
     speaker_id: str | None
     # 1位の票と2位の票の差を1位の票で割った値。話者が1人しか登録されていないときは 1.0
     margin: float
-    # 割当先話者のアンカー上位 3 件との cosine の平均。どの話者にも似ていない区間を見分ける絶対値
+    # 割当先話者のアンカーのうち、投票に入った最も近いものとの cosine。どの話者にも似ていない区間を見分ける絶対値
     top_similarity: float
     # 未割当の理由。UI やログで「なぜ提案されなかったか」を区別するために持つ
     reason: AssignmentReason
@@ -188,7 +188,7 @@ class AnchorPool:
             exclude_segment_index (int): 自分自身が擬似アンカーになっている場合に除外する区間の index
 
         Returns:
-            tuple[str | None, float, float]: 最多得票の話者 ID (アンカーが1件もなければ None)、margin、上位アンカーとの cosine の平均
+            tuple[str | None, float, float]: 最多得票の話者 ID (アンカーが1件もなければ None)、margin、その話者のアンカーのうち投票に入った最も近いものとの cosine
         """
 
         if self.matrix.shape[0] == 0:
@@ -211,16 +211,14 @@ class AnchorPool:
         if votes[best] <= 0.0:
             # どのアンカーとも cosine が負 (誰にも似ていない) 区間は票が立たない。
             # 生の類似度が最大の話者を返し、類似度の絶対下限で未割当に落とせるようにする
-            best = int(self.owners[int(np.argmax(similarities))])
-            own_similarities = np.sort(similarities[self.owners == best])[::-1]
-            own_similarities = own_similarities[np.isfinite(own_similarities)][:3]
-            return self.speaker_ids[best], 1.0, float(np.mean(own_similarities))
+            nearest_index = int(np.argmax(similarities))
+            return self.speaker_ids[int(self.owners[nearest_index])], 1.0, float(similarities[nearest_index])
         # 話者が1人だけなら競合がいないので margin は最大とし、絶対値の下限だけで判定する
         margin = 1.0 if len(ranked) < 2 else float((votes[best] - votes[int(ranked[1])]) / votes[best])
-        own_similarities = np.sort(similarities[self.owners == best])[::-1]
-        own_similarities = own_similarities[np.isfinite(own_similarities)][:3]
-        top_similarity = float(np.mean(own_similarities)) if len(own_similarities) > 0 else 0.0
-        return self.speaker_ids[best], margin, top_similarity
+        # 類似度の下限は、勝った話者の票を実際に入れた近傍 (上位 K 件に入った、その話者のアンカー) のうち最も近いものとの cosine で判定する
+        # 話者のアンカー全体から上位を平均すると、同じ話者の別の演技や、1人の話者に入った別の声のアンカーで値が下がり、票の差で圧勝した区間まで下限を割る
+        voted_similarities = similarities[order][self.owners[order] == best]
+        return self.speaker_ids[best], margin, float(np.max(voted_similarities))
 
 
 class SpeakerAssignment:
@@ -253,7 +251,7 @@ class SpeakerAssignment:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             anchor_regions (list[RegionPayload]): 話者ごとの手動アンカー (既存の選択範囲)
             audio_event_segments (list[AudioEventSegment]): 音響イベント区間一覧 (発話・歌唱・音楽)
-            similarity_floor (float): 割当先アンカー上位 3 件との cosine の平均に課す絶対下限
+            similarity_floor (float): 割当先の話者のアンカーのうち、投票に入った最も近いものとの cosine に課す絶対下限
             competitor_seed_count (int): 手動アンカーのない話者の代わりに置く競合種の数 (0 なら置かない)
             should_flag_unknown_voices (bool): アンカーのどの話者にも似ていない声の塊に入った区間を、提案したまま確信度 low (要確認) にするか。話者ダイアライゼーションモデルを追加で読み込む
             should_propose_uncertain_segments (bool): 票が拮抗したか類似度が下限に届かず話者を決めきれなかった区間のうち、前後の文脈でも決まらないものを、最も票を集めた話者へ確信度 low (要確認) で提案するか。無効にすると提案せず、結合を打ち切る範囲にする
@@ -439,7 +437,7 @@ class SpeakerAssignment:
         Args:
             segment_embeddings (NDArray[np.float32]): 発話区間ごとの L2 正規化済み埋め込み (区間数 × 次元)
             manual_anchors (dict[str, list[NDArray[np.float32]]]): 話者 ID ごとの手動アンカー埋め込み
-            similarity_floor (float): 割当先アンカー上位 3 件との cosine の平均に課す絶対下限
+            similarity_floor (float): 割当先の話者のアンカーのうち、投票に入った最も近いものとの cosine に課す絶対下限
             competitor_seed_count (int): 競合種の数 (0 なら置かない)
             margin_threshold (float): 割当を採用する最小の margin
             max_rounds (int): 擬似アンカーの反復回数の上限
