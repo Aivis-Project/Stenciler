@@ -15,6 +15,8 @@ from stenciler.speakers.assignment import (
 
 
 type RangeEmbeddingProvider = Callable[[NDArray[np.float32], list[tuple[float, float]]], NDArray[np.float32]]
+# 秒を受け取り、その位置で発話を分けてよいかを返す関数。呼び出し側が言語の境界などの知識で、音量の谷だけでは見分けられない切り方を除く
+type CutPositionFilter = Callable[[float], bool]
 
 # 音量の谷を探すときの窓の長さ (秒)。検出器のフレーム間隔と同じ 10ms
 VALLEY_WINDOW_SECONDS = 0.010
@@ -112,6 +114,7 @@ class SpeechBoundaries:
         exclude_segment_index: int = -1,
         *,
         embed_ranges: RangeEmbeddingProvider | None = None,
+        can_cut: CutPositionFilter | None = None,
     ) -> list[tuple[float, float, str | None, float, float]]:
         """
         発話区間を、話者が切り替わる谷で分割する。
@@ -123,6 +126,7 @@ class SpeechBoundaries:
             pool (AnchorPool): 話者の投票に使うアンカー集合
             exclude_segment_index (int): この区間自身が擬似アンカーになっている場合に投票から除外する区間の index
             embed_ranges (RangeEmbeddingProvider | None): 区間の埋め込みを取得する関数 (省略時は話者埋め込みモデルで推論)
+            can_cut (CutPositionFilter | None): 谷で分けてよいかを返す関数。投票で交代と出た谷でも、False を返せば分けずに次の谷へ進む (省略時は投票だけで決める)
 
         Returns:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
@@ -159,6 +163,10 @@ class SpeechBoundaries:
                 and left_margin >= VALLEY_MIN_PIECE_MARGIN
                 and right_margin >= VALLEY_MIN_PIECE_MARGIN
             ):
+                # 促音や破裂音の閉鎖も音量の谷になり、短い片の投票が外れると語の途中で分けてしまう
+                # 呼び出し側が分けてはいけない位置と判定した谷は、投票の結果にかかわらず分けない
+                if can_cut is not None and can_cut(valley_sec) is False:
+                    continue
                 cut_points.append(valley_sec)
                 last_cut_sec = valley_sec
         if len(cut_points) == 0:

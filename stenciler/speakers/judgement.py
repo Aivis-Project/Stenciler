@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from stenciler.speakers.assignment import AnchorPool, SegmentAssignment, SpeakerAssignment
-from stenciler.speakers.boundaries import RangeEmbeddingProvider, SpeechBoundaries
+from stenciler.speakers.boundaries import CutPositionFilter, RangeEmbeddingProvider, SpeechBoundaries
 
 
 if TYPE_CHECKING:
@@ -91,6 +91,7 @@ class SpeakerRegionJudgement:
         *,
         should_split_at_valleys: bool = True,
         embed_ranges: RangeEmbeddingProvider | None = None,
+        can_cut: CutPositionFilter | None = None,
     ) -> tuple[list[tuple[float, float, JudgedSpeakerVote]], int]:
         """
         谷で分けた区間にも全体の投票と同じ条件を課し、前後が同じ話者の短い発話を文脈から決める。
@@ -106,6 +107,7 @@ class SpeakerRegionJudgement:
             unknown_voice_map (UnknownVoiceMap | None): 未知の声の判定結果
             should_split_at_valleys (bool): 音量の谷で話者の交代を探すか
             embed_ranges (RangeEmbeddingProvider | None): 谷の分割に使う埋め込みを取得する関数 (省略時は話者埋め込みモデルで推論)
+            can_cut (CutPositionFilter | None): 谷で分けてよいかを返す関数 (省略時は投票だけで決める)
 
         Returns:
             tuple[list[tuple[float, float, JudgedSpeakerVote]], int]: 区間ごとの開始秒・終了秒・判定と、谷で分けた元区間の件数
@@ -120,7 +122,7 @@ class SpeakerRegionJudgement:
             # 分割元の区間が擬似アンカーになっていると断片が自己追認するので、全体投票での index を使って除外する
             fragments = (
                 SpeechBoundaries.split_at_valleys(
-                    decision_audio, start_sec, end_sec, pool, segment_index, embed_ranges=embed_ranges
+                    decision_audio, start_sec, end_sec, pool, segment_index, embed_ranges=embed_ranges, can_cut=can_cut
                 )
                 if should_split_at_valleys is True and pool is not None
                 else []
