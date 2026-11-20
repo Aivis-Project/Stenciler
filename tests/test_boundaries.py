@@ -58,6 +58,105 @@ class TestFindValleys:
 class TestSplitAtValleys:
     """`SpeechBoundaries.split_at_valleys()` の分割判定。埋め込みは時刻から決まる偽の関数に差し替える。"""
 
+    @pytest.mark.parametrize(
+        'gap_level_dbfs',
+        [
+            pytest.param(None, id='quiet-tone'),
+            pytest.param(-80, id='noise-minus-80-dbfs'),
+            pytest.param(-60, id='noise-minus-60-dbfs'),
+        ],
+    )
+    def test_keeps_one_candidate_for_a_noisy_gap(self, tone: Tone, gap_level_dbfs: int | None) -> None:
+        gap = tone(0.3, 0.005)
+        if gap_level_dbfs is not None:
+            noise = np.random.default_rng(0).standard_normal(len(gap))
+            gap = (noise / np.sqrt(np.mean(noise**2)) * 10 ** (gap_level_dbfs / 20)).astype(np.float32)
+        audio = np.concatenate([tone(2.0, 0.5), gap, tone(2.0, 0.5)])
+        vectors = np.eye(2, dtype=np.float32)
+        pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [vectors[0]], 'b': [vectors[1]]}, {})
+        checked_positions: list[float] = []
+
+        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            休止の中央を挟んで話者が交代する音声の埋め込みを返す。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: 各区間の中央にいる話者の埋め込み
+            """
+
+            return np.stack([vectors[0 if (start + end) / 2 < 2.15 else 1] for start, end in ranges])
+
+        def CanCut(position: float) -> bool:
+            """
+            照合した位置を記録し、近くの候補があればすべて試すよう分割を拒否する。
+
+            Args:
+                position (float): 谷の時刻
+
+            Returns:
+                bool: 常に False
+            """
+
+            checked_positions.append(position)
+            return False
+
+        # 休止内の候補はどれも投票で話者が交代するので、分割可否の照合回数で再試行も含めた候補数を確認できる
+        assert SpeechBoundaries.split_at_valleys(audio, 0.0, 4.3, pool, embed_ranges=EmbedRanges, can_cut=CanCut) == []
+        assert len(checked_positions) == 1
+        assert 2.0 < checked_positions[0] < 2.3
+
+    def test_tries_nearby_valley_when_the_previous_cut_makes_the_piece_too_short(self, tone: Tone) -> None:
+        # 1.40 秒の深い谷に 1.65 秒の交代の谷が集約される。1.00 秒で分割した後は、後者だけが最小片長を満たす
+        end = 3.2
+        audio = tone(end, 0.5)
+        seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
+        for center, attenuation in [(1.00, 0.85), (1.40, 0.99), (1.65, 0.85)]:
+            audio *= (1 - attenuation * np.exp(-(((seconds - center) / 0.035) ** 2))).astype(np.float32)
+        vectors = np.eye(3, dtype=np.float32)
+        pool = AnchorPool(
+            np.zeros((0, 3), dtype=np.float32), {'a': [vectors[0]], 'b': [vectors[1]], 'c': [vectors[2]]}, {}
+        )
+        checked_positions: list[float] = []
+
+        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            各区間の中央にいる話者の埋め込みを返す。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: 各区間の話者の埋め込み
+            """
+
+            return np.stack([vectors[np.searchsorted([1.00, 1.65], (start + end) / 2)] for start, end in ranges])
+
+        def CanCut(position: float) -> bool:
+            """
+            分割可否を照合した時刻を記録する。
+
+            Args:
+                position (float): 谷の時刻
+
+            Returns:
+                bool: 常に True
+            """
+
+            checked_positions.append(position)
+            return True
+
+        assert SpeechBoundaries.find_valleys(audio, 0.0, end) == pytest.approx([1.00, 1.40], abs=0.02)
+        fragments = SpeechBoundaries.split_at_valleys(audio, 0.0, end, pool, embed_ranges=EmbedRanges, can_cut=CanCut)
+
+        assert [fragment[2] for fragment in fragments] == ['a', 'b', 'c']
+        assert [fragment[0] for fragment in fragments[1:]] == pytest.approx([1.00, 1.65], abs=0.02)
+        assert checked_positions == [fragment[0] for fragment in fragments[1:]]
+
     def test_splits_at_speaker_change_near_a_disallowed_valley(self, tone: Tone) -> None:
         """平らな語中の谷を一度だけ照合し、拒否されたら直後の浅い谷で話者を分ける。"""
 
@@ -124,7 +223,7 @@ class TestSplitAtValleys:
         assert filtered[0][1] == pytest.approx(speaker_change, abs=0.02)
         assert filtered[1][0] == filtered[0][1]
         assert filtered[1][1] == end
-        assert checked_positions == pytest.approx([1.48, speaker_change], abs=0.01)
+        assert checked_positions == [unfiltered[0][1], filtered[0][1]]
 
     @pytest.mark.parametrize('should_check_cut', [False, True], ids=['without-callback', 'with-callback'])
     def test_splits_at_nearby_speaker_change_when_the_deep_valley_fails_the_vote(

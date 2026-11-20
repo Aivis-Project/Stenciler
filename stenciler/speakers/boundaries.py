@@ -22,7 +22,7 @@ type CutPositionFilter = Callable[[float], bool]
 VALLEY_WINDOW_SECONDS = 0.010
 # 窓ごとの RMS を平滑化する幅 (窓数)。50ms の移動平均で残響の揺らぎによる偽の谷を減らす
 VALLEY_SMOOTHING_WINDOWS = 5
-# 谷とみなす深さ (dB)。区間の中央値よりこれ以上低く、かつ前後 VALLEY_MIN_SPACING_SECONDS 以内の最大値よりこれ以上低い局所最小だけを候補にする
+# 谷とみなす深さ (dB)。区間の中央値からこれだけ下げて底を探す閾値とし、前後 VALLEY_MIN_SPACING_SECONDS 以内の山と候補との高低差にも使う
 # 話者交代の休止は必ずしも深くない (6dB で絞ると交代点の 3 割が候補から漏れた) ので浅めにし、平坦な音量の揺らぎは前後との差で除く
 VALLEY_DEPTH_DB = 3.0
 # 代表の谷同士の最小間隔 (秒)。最も深い谷を優先し、近くの谷はその谷で分割できないときに試す
@@ -81,8 +81,7 @@ class SpeechBoundaries:
         decision_audio: NDArray[np.float32], start_sec: float, end_sec: float
     ) -> list[tuple[float, int]]:
         """
-        音量の条件を満たす局所最小を、近接する谷も含めて深い順に返す。
-        同じ深さの局所最小が連続する場合は、中央に最も近い窓を1つ返す。
+        閾値を下回る窓が連続する底ごとに、音量の条件を満たす候補を1つ選び、近接する谷も含めて深い順に返す。
 
         Args:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
@@ -90,7 +89,7 @@ class SpeechBoundaries:
             end_sec (float): 区間の終了秒
 
         Returns:
-            list[tuple[float, int]]: 平滑化した音量 (dB) と区間の先頭から数えた窓の添字
+            list[tuple[float, int]]: 底の最小音量 (dB) と区間の先頭から数えた候補窓の添字
         """
 
         window_samples = max(1, round(CLUSTERING_SAMPLE_RATE_HZ * VALLEY_WINDOW_SECONDS))
@@ -108,34 +107,26 @@ class SpeechBoundaries:
         kernel = np.ones(VALLEY_SMOOTHING_WINDOWS) / VALLEY_SMOOTHING_WINDOWS
         smoothed = np.convolve(rms_db, kernel, mode='same')
 
-        # 区間の中央値より十分低く、前後の山からも十分下がった局所最小だけを谷にする (平坦な音量の揺らぎを除く)
+        # 閾値を下回る窓を連続する底にまとめ、同じ底で話者の投票や書き起こしを繰り返さないようにする
         threshold = float(np.median(smoothed)) - VALLEY_DEPTH_DB
+        is_bottom = smoothed[min_piece_windows : window_count - min_piece_windows] < threshold
+        bottom_edges = np.flatnonzero(np.diff(is_bottom, prepend=False, append=False)) + min_piece_windows
         spacing_windows = round(VALLEY_MIN_SPACING_SECONDS / VALLEY_WINDOW_SECONDS)
         candidates: list[tuple[float, int]] = []
-        plateau_start = 0
-        previous_candidate_index = None
-        # 分割に使える窓だけを時系列順に調べ、同じ底で投票や書き起こしを繰り返すのを防ぐ
-        for index in range(min_piece_windows, window_count - min_piece_windows):
-            if smoothed[index] > threshold:
-                continue
-            if smoothed[index] > smoothed[index - 1] or smoothed[index] > smoothed[index + 1]:
-                continue
+        for bottom_start, bottom_end in zip(bottom_edges[::2], bottom_edges[1::2], strict=True):
+            bottom = smoothed[bottom_start:bottom_end]
+            depth = float(np.min(bottom))
+            # 谷の深さの基準以内の差は底の中の揺れとみなし、最小値に近い窓の中から底の中央に最も近い窓を選ぶ
+            near_minimum = np.flatnonzero(bottom <= depth + VALLEY_DEPTH_DB)
+            center = (len(bottom) - 1) / 2
+            index = int(bottom_start + near_minimum[np.argmin(np.abs(near_minimum - center))])
+
+            # 前後の山から十分に下がった底だけを谷にする (平坦な音量の揺らぎを除く)
             left_peak = float(np.max(smoothed[max(0, index - spacing_windows) : index]))
             right_peak = float(np.max(smoothed[index + 1 : index + 1 + spacing_windows]))
             if min(left_peak, right_peak) - smoothed[index] < VALLEY_DEPTH_DB:
                 continue
-            depth = float(smoothed[index])
-            # 同じ深さの候補窓が隣り合う間は、底の中央を表す候補だけを更新する
-            if (
-                previous_candidate_index is not None
-                and index == previous_candidate_index + 1
-                and depth == candidates[-1][0]
-            ):
-                candidates[-1] = (depth, (plateau_start + index) // 2)
-            else:
-                plateau_start = index
-                candidates.append((depth, index))
-            previous_candidate_index = index
+            candidates.append((depth, index))
         return sorted(candidates)
 
     @staticmethod
