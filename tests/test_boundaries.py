@@ -123,6 +123,40 @@ class TestSplitAtValleys:
         assert filtered[1][0] == filtered[0][1]
         assert filtered[1][1] == end
 
+    def test_does_not_check_cut_permission_when_the_speaker_stays_the_same(
+        self, tone: Tone, fake_embedding: Callable[[bool], None]
+    ) -> None:
+        """同じ話者の発話内に谷があっても、分割可否の判定は呼ばない。"""
+
+        duration = 6.0
+        audio = tone(duration, 0.5)
+        seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
+        # 同じ声の途中に間隔の離れた谷を置き、音量の条件だけでは分割可否を判定できない場面を作る
+        for center in 0.75 + 0.6 * np.arange(8):
+            audio *= (1 - 0.9 * np.exp(-(((seconds - center) / 0.04) ** 2))).astype(np.float32)
+        fake_embedding(True)
+        vectors = fake_embedding.vectors  # type: ignore[attr-defined]
+        pool = AnchorPool(np.zeros((0, 32), dtype=np.float32), {'a': [vectors['a']], 'b': [vectors['b']]}, {})
+        checked_positions: list[float] = []
+
+        def can_cut(position: float) -> bool:
+            """
+            呼び出された時刻を記録し、分割を許可する。
+
+            Args:
+                position (float): 谷の時刻
+
+            Returns:
+                bool: 常に True
+            """
+
+            checked_positions.append(position)
+            return True
+
+        assert len(SpeechBoundaries.find_valleys(audio, 0.0, duration)) == 8
+        assert SpeechBoundaries.split_at_valleys(audio, 0.0, duration, pool, can_cut=can_cut) == []
+        assert checked_positions == []
+
     def test_judgement_uses_supplied_embeddings_with_current_anchors(
         self, two_speaker_audio: NDArray[np.float32]
     ) -> None:

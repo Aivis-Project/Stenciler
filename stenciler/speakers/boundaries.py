@@ -53,13 +53,7 @@ class SpeechBoundaries:
     """
 
     @staticmethod
-    def find_valleys(
-        decision_audio: NDArray[np.float32],
-        start_sec: float,
-        end_sec: float,
-        *,
-        can_cut: CutPositionFilter | None = None,
-    ) -> list[float]:
+    def find_valleys(decision_audio: NDArray[np.float32], start_sec: float, end_sec: float) -> list[float]:
         """
         区間内の音量の谷 (話者境界の候補) を秒で返す。
 
@@ -67,10 +61,35 @@ class SpeechBoundaries:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
-            can_cut (CutPositionFilter | None): 間引く前に各谷で分けてよいかを返す関数 (省略時は音量の条件を満たすすべての谷を間引きの対象にする)
 
         Returns:
             list[float]: 谷の時刻 (深い順に最大 VALLEY_MAX_CANDIDATES 件、その後時系列順)
+        """
+
+        # 近すぎる谷は同じ休止なので、深い順に採り、採った谷の周囲は捨てる
+        spacing_windows = round(VALLEY_MIN_SPACING_SECONDS / VALLEY_WINDOW_SECONDS)
+        chosen: list[int] = []
+        for _, index in SpeechBoundaries._find_valley_candidates(decision_audio, start_sec, end_sec):
+            if all(abs(index - other) >= spacing_windows for other in chosen):
+                chosen.append(index)
+            if len(chosen) >= VALLEY_MAX_CANDIDATES:
+                break
+        return sorted(start_sec + index * VALLEY_WINDOW_SECONDS for index in chosen)
+
+    @staticmethod
+    def _find_valley_candidates(
+        decision_audio: NDArray[np.float32], start_sec: float, end_sec: float
+    ) -> list[tuple[float, int]]:
+        """
+        音量の条件を満たす局所最小を、近接する谷も含めて深い順に返す。
+
+        Args:
+            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            start_sec (float): 区間の開始秒
+            end_sec (float): 区間の終了秒
+
+        Returns:
+            list[tuple[float, int]]: 平滑化した音量 (dB) と区間の先頭から数えた窓の添字
         """
 
         window_samples = max(1, round(CLUSTERING_SAMPLE_RATE_HZ * VALLEY_WINDOW_SECONDS))
@@ -101,19 +120,40 @@ class SpeechBoundaries:
             right_peak = float(np.max(smoothed[index + 1 : index + 1 + spacing_windows]))
             if min(left_peak, right_peak) - smoothed[index] < VALLEY_DEPTH_DB:
                 continue
-            # 語中の閉鎖などで分けられない深い谷が、近くの話者境界の候補を間引かないようにする
-            if can_cut is not None and can_cut(start_sec + index * VALLEY_WINDOW_SECONDS) is False:
-                continue
             candidates.append((float(smoothed[index]), index))
+        return sorted(candidates)
 
-        # 近すぎる谷は同じ休止なので、深い順に採り、採った谷の周囲は捨てる
-        chosen: list[int] = []
-        for _, index in sorted(candidates):
-            if all(abs(index - other) >= spacing_windows for other in chosen):
-                chosen.append(index)
-            if len(chosen) >= VALLEY_MAX_CANDIDATES:
-                break
-        return sorted(start_sec + index * VALLEY_WINDOW_SECONDS for index in chosen)
+    @staticmethod
+    def _find_nearby_valleys(
+        decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, valleys: list[float]
+    ) -> dict[float, list[float]]:
+        """
+        間引かれた谷を、間引く原因となった最も深い谷ごとに求める。
+
+        Args:
+            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            start_sec (float): 区間の開始秒
+            end_sec (float): 区間の終了秒
+            valleys (list[float]): 間引き後に残った谷の時刻
+
+        Returns:
+            dict[float, list[float]]: 残った谷ごとに、間引かれた近くの谷の時刻を深い順に並べたもの
+        """
+
+        spacing_windows = round(VALLEY_MIN_SPACING_SECONDS / VALLEY_WINDOW_SECONDS)
+        nearby = {valley_sec: [] for valley_sec in valleys}
+        chosen: list[tuple[int, float]] = []
+        # 深い順にたどり、先に選ばれた近くの谷へ所属させる。複数の谷の近くにある場合も所属先は1つにする
+        for _, index in SpeechBoundaries._find_valley_candidates(decision_audio, start_sec, end_sec):
+            valley_sec = start_sec + index * VALLEY_WINDOW_SECONDS
+            if valley_sec in nearby:
+                chosen.append((index, valley_sec))
+                continue
+            for chosen_index, chosen_sec in chosen:
+                if abs(index - chosen_index) < spacing_windows:
+                    nearby[chosen_sec].append(valley_sec)
+                    break
+        return nearby
 
     @staticmethod
     def split_at_valleys(
@@ -136,7 +176,7 @@ class SpeechBoundaries:
             pool (AnchorPool): 話者の投票に使うアンカー集合
             exclude_segment_index (int): この区間自身が擬似アンカーになっている場合に投票から除外する区間の index
             embed_ranges (RangeEmbeddingProvider | None): 区間の埋め込みを取得する関数 (省略時は話者埋め込みモデルで推論)
-            can_cut (CutPositionFilter | None): 谷で分けてよいかを返す関数 (False を返した谷は間引きや投票の対象から外す)
+            can_cut (CutPositionFilter | None): 話者交代の谷で分けてよいかを返す関数 (False のときだけ近くの谷を試す)
 
         Returns:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
@@ -144,16 +184,25 @@ class SpeechBoundaries:
 
         if embed_ranges is None:
             embed_ranges = SpeakerAssignment.embed_ranges
-        valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec, can_cut=can_cut)
+        valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
         if len(valleys) == 0:
             return []
 
-        cut_points: list[float] = []
-        last_cut_sec = start_sec
-        for valley_sec in valleys:
+        def HasSpeakerChange(valley_sec: float, last_cut_sec: float) -> bool:
+            """
+            谷の前後に分割に必要な長さがあり、異なる話者へ確信を持って割り当てられるかを返す。
+
+            Args:
+                valley_sec (float): 調べる谷の時刻
+                last_cut_sec (float): 直前に確定した分割位置 (最初の谷では区間の開始時刻)
+
+            Returns:
+                bool: 谷の前後で話者が交代しているなら True
+            """
+
             # 直前の分割位置から最小の片の長さを確保できない谷は飛ばす
             if valley_sec - last_cut_sec < VALLEY_MIN_PIECE_SECONDS or end_sec - valley_sec < VALLEY_MIN_PIECE_SECONDS:
-                continue
+                return False
             # 前後の片は直前の分割位置に依存するので谷ごとに順に決めるが、片の対は 1 回の推論にまとめる
             left, right = embed_ranges(
                 decision_audio,
@@ -165,16 +214,34 @@ class SpeechBoundaries:
             left_speaker, left_margin, _ = pool.vote(left, exclude_segment_index)
             right_speaker, right_margin, _ = pool.vote(right, exclude_segment_index)
             # 前後の片で話者が違い、片同士も似ておらず、両方の確信度が十分なときだけ交代とみなす
-            if (
+            return (
                 left_speaker is not None
                 and right_speaker is not None
                 and left_speaker != right_speaker
                 and float(left @ right) < VALLEY_MAX_SAME_SPEAKER_COSINE
                 and left_margin >= VALLEY_MIN_PIECE_MARGIN
                 and right_margin >= VALLEY_MIN_PIECE_MARGIN
-            ):
-                cut_points.append(valley_sec)
-                last_cut_sec = valley_sec
+            )
+
+        cut_points: list[float] = []
+        last_cut_sec = start_sec
+        nearby_valleys: dict[float, list[float]] | None = None
+        for valley_sec in valleys:
+            # 語の境界の照合には書き起こしが必要なことがあるので、投票で交代した谷だけを渡す
+            if HasSpeakerChange(valley_sec, last_cut_sec) is False:
+                continue
+            if can_cut is not None and can_cut(valley_sec) is False:
+                # 拒否された谷があるときだけ、間引かれた近くの谷を復元し、同じ区間内の次の拒否でも使う
+                if nearby_valleys is None:
+                    nearby_valleys = SpeechBoundaries._find_nearby_valleys(decision_audio, start_sec, end_sec, valleys)
+                for nearby_sec in nearby_valleys[valley_sec]:
+                    if HasSpeakerChange(nearby_sec, last_cut_sec) and can_cut(nearby_sec):
+                        valley_sec = nearby_sec
+                        break
+                else:
+                    continue
+            cut_points.append(valley_sec)
+            last_cut_sec = valley_sec
         if len(cut_points) == 0:
             return []
 
