@@ -53,7 +53,13 @@ class SpeechBoundaries:
     """
 
     @staticmethod
-    def find_valleys(decision_audio: NDArray[np.float32], start_sec: float, end_sec: float) -> list[float]:
+    def find_valleys(
+        decision_audio: NDArray[np.float32],
+        start_sec: float,
+        end_sec: float,
+        *,
+        can_cut: CutPositionFilter | None = None,
+    ) -> list[float]:
         """
         区間内の音量の谷 (話者境界の候補) を秒で返す。
 
@@ -61,6 +67,7 @@ class SpeechBoundaries:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
+            can_cut (CutPositionFilter | None): 間引く前に各谷で分けてよいかを返す関数 (省略時は音量の条件を満たすすべての谷を間引きの対象にする)
 
         Returns:
             list[float]: 谷の時刻 (深い順に最大 VALLEY_MAX_CANDIDATES 件、その後時系列順)
@@ -94,6 +101,9 @@ class SpeechBoundaries:
             right_peak = float(np.max(smoothed[index + 1 : index + 1 + spacing_windows]))
             if min(left_peak, right_peak) - smoothed[index] < VALLEY_DEPTH_DB:
                 continue
+            # 語中の閉鎖などで分けられない深い谷が、近くの話者境界の候補を間引かないようにする
+            if can_cut is not None and can_cut(start_sec + index * VALLEY_WINDOW_SECONDS) is False:
+                continue
             candidates.append((float(smoothed[index]), index))
 
         # 近すぎる谷は同じ休止なので、深い順に採り、採った谷の周囲は捨てる
@@ -126,7 +136,7 @@ class SpeechBoundaries:
             pool (AnchorPool): 話者の投票に使うアンカー集合
             exclude_segment_index (int): この区間自身が擬似アンカーになっている場合に投票から除外する区間の index
             embed_ranges (RangeEmbeddingProvider | None): 区間の埋め込みを取得する関数 (省略時は話者埋め込みモデルで推論)
-            can_cut (CutPositionFilter | None): 谷で分けてよいかを返す関数。投票で交代と出た谷でも、False を返せば分けずに次の谷へ進む (省略時は投票だけで決める)
+            can_cut (CutPositionFilter | None): 谷で分けてよいかを返す関数 (False を返した谷は間引きや投票の対象から外す)
 
         Returns:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
@@ -134,7 +144,7 @@ class SpeechBoundaries:
 
         if embed_ranges is None:
             embed_ranges = SpeakerAssignment.embed_ranges
-        valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
+        valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec, can_cut=can_cut)
         if len(valleys) == 0:
             return []
 
@@ -163,10 +173,6 @@ class SpeechBoundaries:
                 and left_margin >= VALLEY_MIN_PIECE_MARGIN
                 and right_margin >= VALLEY_MIN_PIECE_MARGIN
             ):
-                # 促音や破裂音の閉鎖も音量の谷になり、短い片の投票が外れると語の途中で分けてしまう
-                # 呼び出し側が分けてはいけない位置と判定した谷は、投票の結果にかかわらず分けない
-                if can_cut is not None and can_cut(valley_sec) is False:
-                    continue
                 cut_points.append(valley_sec)
                 last_cut_sec = valley_sec
         if len(cut_points) == 0:

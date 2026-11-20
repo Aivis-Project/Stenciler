@@ -57,6 +57,72 @@ class TestFindValleys:
 class TestSplitAtValleys:
     """`SpeechBoundaries.split_at_valleys()` の分割判定。埋め込みは時刻から決まる偽の関数に差し替える。"""
 
+    def test_splits_at_speaker_change_near_a_disallowed_valley(self, tone: Tone) -> None:
+        """語中の深い谷を拒否すると、その直後の浅い谷で話者を分ける。"""
+
+        end = 3.4
+        speaker_change = 1.70
+        audio = tone(end, 0.5)
+        seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
+        # 語中の閉鎖と話者の交代を表す谷を、間引きの最小間隔より近くに置く
+        envelope = 1 - 0.99 * np.exp(-(((seconds - 1.48) / 0.04) ** 2))
+        envelope -= 0.85 * np.exp(-(((seconds - speaker_change) / 0.04) ** 2))
+        audio *= envelope.astype(np.float32)
+        vectors = np.eye(2, dtype=np.float32)
+        pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [vectors[0]], 'b': [vectors[1]]}, {})
+
+        def embed_ranges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            各区間の中央にいる話者の埋め込みを返す。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: 各区間の話者の埋め込み
+            """
+
+            return np.stack([vectors[0 if (start + end) / 2 < speaker_change else 1] for start, end in ranges])
+
+        def can_cut(position: float) -> bool:
+            """
+            話者が交代する谷の近くだけ分割を許可する。
+
+            Args:
+                position (float): 候補の時刻
+
+            Returns:
+                bool: 交代位置から 0.03 秒以内なら True
+            """
+
+            return abs(position - speaker_change) < 0.03
+
+        ranges = [(0.0, end, -1, SpeakerVote('a', 1.0, 1.0))]
+        unfiltered, _ = SpeakerRegionJudgement.judge(
+            audio, ranges, pool, frozenset(), [], 0.4, 0.3, embed_ranges=embed_ranges
+        )
+        filtered, split_count = SpeakerRegionJudgement.judge(
+            audio,
+            ranges,
+            pool,
+            frozenset(),
+            [],
+            0.4,
+            0.3,
+            embed_ranges=embed_ranges,
+            can_cut=can_cut,
+        )
+
+        # 制限がなければ深い谷で分け、制限があれば浅い谷で同じ2話者に分ける
+        assert unfiltered[0][1] == pytest.approx(1.48, abs=0.02)
+        assert split_count == 1
+        assert [region.vote.speaker_id for _, _, region in filtered] == ['a', 'b']
+        assert filtered[0][0] == 0.0
+        assert filtered[0][1] == pytest.approx(speaker_change, abs=0.02)
+        assert filtered[1][0] == filtered[0][1]
+        assert filtered[1][1] == end
+
     def test_judgement_uses_supplied_embeddings_with_current_anchors(
         self, two_speaker_audio: NDArray[np.float32]
     ) -> None:
