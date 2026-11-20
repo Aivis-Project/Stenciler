@@ -25,7 +25,7 @@ VALLEY_SMOOTHING_WINDOWS = 5
 # 谷とみなす深さ (dB)。区間の中央値よりこれ以上低く、かつ前後 VALLEY_MIN_SPACING_SECONDS 以内の最大値よりこれ以上低い局所最小だけを候補にする
 # 話者交代の休止は必ずしも深くない (6dB で絞ると交代点の 3 割が候補から漏れた) ので浅めにし、平坦な音量の揺らぎは前後との差で除く
 VALLEY_DEPTH_DB = 3.0
-# 谷同士の最小間隔 (秒)。近すぎる谷は同じ休止なので、最も低い1つに絞る
+# 代表の谷同士の最小間隔 (秒)。最も深い谷を優先し、近くの谷はその谷で分割できないときに試す
 VALLEY_MIN_SPACING_SECONDS = 0.3
 # 谷の両側に確保する断片の最小長 (秒)。これより短い片は埋め込みが安定しないので分割候補にしない
 # 交代点の 4 分の 1〜3 分の 1 は区間の端から 1 秒以内にあるので、1.0 秒にするとそれらを候補から外してしまう
@@ -40,7 +40,7 @@ VALLEY_MIN_PIECE_MARGIN = 0.30
 # これより短い断片は、票の差が小さければ境目を置かずに隣の長い断片へ含める (秒)
 # 谷で分けた 1 秒未満の断片で票の差が小さいものは、断片自身の話者より隣の長い断片の話者であることのほうがずっと多い
 VALLEY_SHORT_PIECE_SECONDS = 1.0
-# 1つの区間で試す谷の上限。長い区間で谷が多すぎるときは深い順にこの数まで見る
+# 1つの区間で選ぶ代表の谷の上限。長い区間で谷が多すぎるときは深い順にこの数まで残す
 VALLEY_MAX_CANDIDATES = 12
 
 
@@ -66,7 +66,7 @@ class SpeechBoundaries:
             list[float]: 谷の時刻 (深い順に最大 VALLEY_MAX_CANDIDATES 件、その後時系列順)
         """
 
-        # 近すぎる谷は同じ休止なので、深い順に採り、採った谷の周囲は捨てる
+        # 近すぎる谷は、深い順に採った代表の谷に集約する
         spacing_windows = round(VALLEY_MIN_SPACING_SECONDS / VALLEY_WINDOW_SECONDS)
         chosen: list[int] = []
         for _, index in SpeechBoundaries._find_valley_candidates(decision_audio, start_sec, end_sec):
@@ -176,7 +176,7 @@ class SpeechBoundaries:
             pool (AnchorPool): 話者の投票に使うアンカー集合
             exclude_segment_index (int): この区間自身が擬似アンカーになっている場合に投票から除外する区間の index
             embed_ranges (RangeEmbeddingProvider | None): 区間の埋め込みを取得する関数 (省略時は話者埋め込みモデルで推論)
-            can_cut (CutPositionFilter | None): 話者交代の谷で分けてよいかを返す関数 (False のときだけ近くの谷を試す)
+            can_cut (CutPositionFilter | None): 話者交代の谷で分けてよいかを返す関数 (省略時は投票だけで決める)
 
         Returns:
             list[tuple[float, float, str | None, float, float]]: 分割後の断片 (開始秒、終了秒、話者 ID または None、margin、上位アンカーとの cosine の平均)。分割しない場合は空
@@ -188,16 +188,16 @@ class SpeechBoundaries:
         if len(valleys) == 0:
             return []
 
-        def HasSpeakerChange(valley_sec: float, last_cut_sec: float) -> bool:
+        def CanSplit(valley_sec: float, last_cut_sec: float) -> bool:
             """
-            谷の前後に分割に必要な長さがあり、異なる話者へ確信を持って割り当てられるかを返す。
+            片の長さと話者交代を確認し、呼び出し側もこの谷での分割を許可するかを返す。
 
             Args:
                 valley_sec (float): 調べる谷の時刻
                 last_cut_sec (float): 直前に確定した分割位置 (最初の谷では区間の開始時刻)
 
             Returns:
-                bool: 谷の前後で話者が交代しているなら True
+                bool: この谷で分割できるなら True
             """
 
             # 直前の分割位置から最小の片の長さを確保できない谷は飛ばす
@@ -214,7 +214,7 @@ class SpeechBoundaries:
             left_speaker, left_margin, _ = pool.vote(left, exclude_segment_index)
             right_speaker, right_margin, _ = pool.vote(right, exclude_segment_index)
             # 前後の片で話者が違い、片同士も似ておらず、両方の確信度が十分なときだけ交代とみなす
-            return (
+            has_speaker_change = (
                 left_speaker is not None
                 and right_speaker is not None
                 and left_speaker != right_speaker
@@ -222,20 +222,20 @@ class SpeechBoundaries:
                 and left_margin >= VALLEY_MIN_PIECE_MARGIN
                 and right_margin >= VALLEY_MIN_PIECE_MARGIN
             )
+            # 語の境界の照合には書き起こしが必要なことがあるので、投票で交代した谷だけを渡す
+            return has_speaker_change and (can_cut is None or can_cut(valley_sec))
 
         cut_points: list[float] = []
         last_cut_sec = start_sec
         nearby_valleys: dict[float, list[float]] | None = None
         for valley_sec in valleys:
-            # 語の境界の照合には書き起こしが必要なことがあるので、投票で交代した谷だけを渡す
-            if HasSpeakerChange(valley_sec, last_cut_sec) is False:
-                continue
-            if can_cut is not None and can_cut(valley_sec) is False:
-                # 拒否された谷があるときだけ、間引かれた近くの谷を復元し、同じ区間内の次の拒否でも使う
+            # 片の長さ・話者の投票・呼び出し側の判定のどれで見送っても、近くの谷を同じ条件で試す
+            if CanSplit(valley_sec, last_cut_sec) is False:
+                # 近くの谷は必要になったときに復元し、同じ区間内で再利用する
                 if nearby_valleys is None:
                     nearby_valleys = SpeechBoundaries._find_nearby_valleys(decision_audio, start_sec, end_sec, valleys)
                 for nearby_sec in nearby_valleys[valley_sec]:
-                    if HasSpeakerChange(nearby_sec, last_cut_sec) and can_cut(nearby_sec):
+                    if CanSplit(nearby_sec, last_cut_sec) is True:
                         valley_sec = nearby_sec
                         break
                 else:

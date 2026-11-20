@@ -123,6 +123,79 @@ class TestSplitAtValleys:
         assert filtered[1][0] == filtered[0][1]
         assert filtered[1][1] == end
 
+    @pytest.mark.parametrize('should_check_cut', [False, True], ids=['without-callback', 'with-callback'])
+    def test_splits_at_nearby_speaker_change_when_the_deep_valley_fails_the_vote(
+        self, tone: Tone, should_check_cut: bool
+    ) -> None:
+        """前後に同じ声が混ざる深い谷を見送り、話者が交代する浅い谷を採用する。"""
+
+        end = 3.2
+        speaker_change = 1.62
+        audio = tone(end, 0.5)
+        seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
+        # 語中の閉鎖を話者の交代より深くし、交代の谷が集約で外れる配置にする
+        audio *= (1 - 0.99 * np.exp(-(((seconds - 1.37) / 0.035) ** 2))).astype(np.float32)
+        audio *= (1 - 0.85 * np.exp(-(((seconds - speaker_change) / 0.035) ** 2))).astype(np.float32)
+        voice_a, voice_b = np.eye(2, dtype=np.float32)
+        pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [voice_a], 'b': [voice_b]}, {})
+        checked_positions: list[float] = []
+
+        def embed_ranges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            話者交代をまたぐ片では、両話者の特徴が混ざった埋め込みを返す。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: 各区間の話者の埋め込み
+            """
+
+            return np.stack(
+                [
+                    np.array([0.5, np.sqrt(0.75)], dtype=np.float32)
+                    if start < speaker_change - 0.1 and end > speaker_change + 0.1
+                    else voice_a
+                    if (start + end) / 2 < speaker_change
+                    else voice_b
+                    for start, end in ranges
+                ]
+            )
+
+        def can_cut(position: float) -> bool:
+            """
+            分割可否の照合が呼ばれた位置を記録する。
+
+            Args:
+                position (float): 話者が交代すると判定された谷の時刻
+
+            Returns:
+                bool: 常に True
+            """
+
+            checked_positions.append(position)
+            return True
+
+        assert SpeechBoundaries.find_valleys(audio, 0.0, end) == pytest.approx([1.37], abs=0.02)
+        regions, split_count = SpeakerRegionJudgement.judge(
+            audio,
+            [(0.0, end, -1, SpeakerVote('a', 1.0, 1.0))],
+            pool,
+            frozenset(),
+            [],
+            0.4,
+            0.3,
+            embed_ranges=embed_ranges,
+            can_cut=can_cut if should_check_cut is True else None,
+        )
+
+        assert split_count == 1
+        assert [region.vote.speaker_id for _, _, region in regions] == ['a', 'b']
+        assert regions[0][1] == pytest.approx(speaker_change, abs=0.02)
+        assert regions[1][0] == regions[0][1]
+        assert checked_positions == ([regions[0][1]] if should_check_cut else [])
+
     def test_does_not_check_cut_permission_when_the_speaker_stays_the_same(
         self, tone: Tone, fake_embedding: Callable[[bool], None]
     ) -> None:
