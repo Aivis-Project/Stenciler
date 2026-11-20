@@ -187,7 +187,7 @@ class SpeechBoundaries:
         valleys = SpeechBoundaries.find_valleys(decision_audio, start_sec, end_sec)
         if len(valleys) == 0:
             return []
-        skipped_probe_windows: set[int] = set()
+        speaker_change_by_window: dict[int, bool] = {}
 
         def CanSplit(valley_sec: float, last_cut_sec: float) -> bool:
             """
@@ -204,33 +204,35 @@ class SpeechBoundaries:
             # 直前の分割位置から最小の片の長さを確保できない谷は飛ばす
             if valley_sec - last_cut_sec < VALLEY_MIN_PIECE_SECONDS or end_sec - valley_sec < VALLEY_MIN_PIECE_SECONDS:
                 return False
-            # 平滑化幅以内では照合する音声がほぼ重なるので、投票済みの谷の周囲は再試行しない
+            # 分割を確定するまでは、平滑化幅以内で照合する音声がほぼ重なるので投票結果を使い回す
             valley_window = round((valley_sec - start_sec) / VALLEY_WINDOW_SECONDS)
-            if valley_window in skipped_probe_windows:
-                return False
-            # 前後の片は直前の分割位置に依存するので谷ごとに順に決めるが、片の対は 1 回の推論にまとめる
-            left, right = embed_ranges(
-                decision_audio,
-                [
-                    (max(last_cut_sec, valley_sec - VALLEY_PROBE_SECONDS), valley_sec),
-                    (valley_sec, min(end_sec, valley_sec + VALLEY_PROBE_SECONDS)),
-                ],
-            )
-            left_speaker, left_margin, _ = pool.vote(left, exclude_segment_index)
-            right_speaker, right_margin, _ = pool.vote(right, exclude_segment_index)
-            skipped_probe_windows.update(
-                range(valley_window - VALLEY_SMOOTHING_WINDOWS, valley_window + VALLEY_SMOOTHING_WINDOWS + 1)
-            )
-            # 前後の片で話者が違い、片同士も似ておらず、両方の確信度が十分なときだけ交代とみなす
-            has_speaker_change = (
-                left_speaker is not None
-                and right_speaker is not None
-                and left_speaker != right_speaker
-                and float(left @ right) < VALLEY_MAX_SAME_SPEAKER_COSINE
-                and left_margin >= VALLEY_MIN_PIECE_MARGIN
-                and right_margin >= VALLEY_MIN_PIECE_MARGIN
-            )
-            # 語の境界の照合には書き起こしが必要なことがあるので、投票で交代した谷だけを渡す
+            has_speaker_change = speaker_change_by_window.get(valley_window)
+            if has_speaker_change is None:
+                # 前後の片は直前の分割位置に依存するので谷ごとに順に決めるが、片の対は 1 回の推論にまとめる
+                left, right = embed_ranges(
+                    decision_audio,
+                    [
+                        (max(last_cut_sec, valley_sec - VALLEY_PROBE_SECONDS), valley_sec),
+                        (valley_sec, min(end_sec, valley_sec + VALLEY_PROBE_SECONDS)),
+                    ],
+                )
+                left_speaker, left_margin, _ = pool.vote(left, exclude_segment_index)
+                right_speaker, right_margin, _ = pool.vote(right, exclude_segment_index)
+                # 前後の片で話者が違い、片同士も似ておらず、両方の確信度が十分なときだけ交代とみなす
+                has_speaker_change = (
+                    left_speaker is not None
+                    and right_speaker is not None
+                    and left_speaker != right_speaker
+                    and float(left @ right) < VALLEY_MAX_SAME_SPEAKER_COSINE
+                    and left_margin >= VALLEY_MIN_PIECE_MARGIN
+                    and right_margin >= VALLEY_MIN_PIECE_MARGIN
+                )
+                # 平滑化幅が重なる窓には、先に行った投票の結果を残す
+                for nearby_window in range(
+                    valley_window - VALLEY_SMOOTHING_WINDOWS, valley_window + VALLEY_SMOOTHING_WINDOWS + 1
+                ):
+                    speaker_change_by_window.setdefault(nearby_window, has_speaker_change)
+            # 語の境界の照合には書き起こしが必要なことがあるので、交代ありの場合だけ候補ごとに照合する
             return has_speaker_change and (can_cut is None or can_cut(valley_sec))
 
         cut_points: list[float] = []
@@ -250,6 +252,8 @@ class SpeechBoundaries:
                     continue
             cut_points.append(valley_sec)
             last_cut_sec = valley_sec
+            # 左の照合範囲が変わるため、次の谷は新しい投票から始める
+            speaker_change_by_window.clear()
         if len(cut_points) == 0:
             return []
 

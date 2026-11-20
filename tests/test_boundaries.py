@@ -180,7 +180,7 @@ class TestSplitAtValleys:
             pytest.param(-60, id='noise-minus-60-dbfs'),
         ],
     )
-    def test_skips_repeated_votes_and_cut_checks_in_a_gap(self, tone: Tone, gap_level_dbfs: float | None) -> None:
+    def test_reuses_votes_but_checks_each_cut_position_in_a_gap(self, tone: Tone, gap_level_dbfs: float | None) -> None:
         gap = tone(0.3, 0.005)
         if gap_level_dbfs is not None:
             noise = np.random.default_rng(0).standard_normal(len(gap))
@@ -220,9 +220,9 @@ class TestSplitAtValleys:
             checked_positions.append(position)
             return False
 
-        # 休止内の候補はどれも投票で話者が交代するので、分割可否の照合回数で再試行も含めた候補数を確認できる
+        # 休止内は交代ありの判定が続くため、分割可否の照合を候補ごとに実行し、埋め込みだけを再利用する
         assert SpeechBoundaries.split_at_valleys(audio, 0.0, 4.3, pool, embed_ranges=EmbedRanges, can_cut=CanCut) == []
-        assert checked_positions == probed_positions
+        assert set(probed_positions) < set(checked_positions)
         assert 1 <= len(probed_positions) <= 5
         probe_windows = sorted(round(position / boundaries.VALLEY_WINDOW_SECONDS) for position in probed_positions)
         assert all(2.0 < position < 2.3 for position in probed_positions)
@@ -277,6 +277,95 @@ class TestSplitAtValleys:
         assert [fragment[2] for fragment in fragments] == ['a', 'b', 'c']
         assert [fragment[0] for fragment in fragments[1:]] == pytest.approx([1.00, 1.65], abs=0.02)
         assert checked_positions == [fragment[0] for fragment in fragments[1:]]
+
+    def test_votes_again_after_a_cut_changes_the_left_probe(self, tone: Tone) -> None:
+        # 深い代表の谷の再試行で、2つ目の交代の40ms手前を先に調べてから、1つ目の交代を確定する
+        first_change, second_change, end = 1.0, 1.57, 3.4
+        audio = tone(end, 0.5)
+        seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
+        audio *= (1 - 0.82 * np.exp(-(((seconds - first_change) / 0.025) ** 2))).astype(np.float32)
+        audio[(seconds >= 1.25) & (seconds < 1.31)] = 0
+        audio[(seconds >= 1.51) & (seconds < 1.60)] = 0
+        voice_a, voice_b, voice_c = np.eye(3, dtype=np.float32)
+        mixed_ab = (voice_a + voice_b) / np.sqrt(np.float32(2.0))
+        pool = AnchorPool(np.zeros((0, 3), dtype=np.float32), {'a': [voice_a], 'b': [voice_b], 'c': [voice_c]}, {})
+        left_ranges: list[tuple[float, float]] = []
+
+        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            最初の交代をまたぐ照合範囲では、A と B の特徴が混ざった埋め込みを返す。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: 各区間の話者の埋め込み
+            """
+
+            left_ranges.append(ranges[0])
+            embeddings: list[NDArray[np.float32]] = []
+            for start, stop in ranges:
+                if stop <= first_change + 0.03:
+                    embeddings.append(voice_a)
+                elif start < first_change - 0.03:
+                    embeddings.append(mixed_ab)
+                else:
+                    embeddings.append(voice_b if start < 1.53 else voice_c)
+            return np.stack(embeddings)
+
+        fragments = SpeechBoundaries.split_at_valleys(audio, 0.0, end, pool, embed_ranges=EmbedRanges)
+
+        assert [fragment[2] for fragment in fragments] == ['a', 'b', 'c']
+        assert [fragment[0] for fragment in fragments[1:]] == pytest.approx([first_change, second_change])
+        assert left_ranges[1][0] < first_change
+        assert left_ranges[1][1] == pytest.approx(second_change - 0.04)
+        assert left_ranges[3] == pytest.approx((first_change, second_change))
+
+    def test_checks_a_nearby_phrase_boundary_without_repeating_the_vote(self, tone: Tone) -> None:
+        # 無音の底の最初の候補は文節の途中で、40ms先に文節の切れ目がある
+        audio = np.concatenate([tone(2.0, 0.5), np.zeros(4800, dtype=np.float32), tone(2.0, 0.5)])
+        phrase_boundary = 2.06
+        voice_a, voice_b = np.eye(2, dtype=np.float32)
+        pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [voice_a], 'b': [voice_b]}, {})
+        left_ranges: list[tuple[float, float]] = []
+        checked_positions: list[float] = []
+
+        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            休止を挟んで異なる話者の埋め込みを返す。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: 各区間の中央にいる話者の埋め込み
+            """
+
+            left_ranges.append(ranges[0])
+            return np.stack([voice_a if (start + stop) / 2 < 2.15 else voice_b for start, stop in ranges])
+
+        def CanCut(position: float) -> bool:
+            """
+            照合した位置を記録し、文節の切れ目でのみ分割を許可する。
+
+            Args:
+                position (float): 谷の時刻
+
+            Returns:
+                bool: 文節の切れ目に当たるなら True
+            """
+
+            checked_positions.append(position)
+            return abs(position - phrase_boundary) < 0.005
+
+        fragments = SpeechBoundaries.split_at_valleys(audio, 0.0, 4.3, pool, embed_ranges=EmbedRanges, can_cut=CanCut)
+
+        assert [fragment[2] for fragment in fragments] == ['a', 'b']
+        assert fragments[1][0] == pytest.approx(phrase_boundary)
+        assert checked_positions[-1] - checked_positions[0] == pytest.approx(0.04)
+        assert len(left_ranges) == 2  # 最初の投票と、分割を確定した後の断片の割当
 
     def test_splits_at_speaker_change_near_a_disallowed_valley(self, tone: Tone) -> None:
         """平らな語中の谷を見送り、直後の浅い谷で話者を分ける。"""
