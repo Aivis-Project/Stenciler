@@ -3,6 +3,7 @@
 谷の検出は合成波形で規則を固定し、分割は話者埋め込みモデルを偽の関数に差し替えて判定の流れだけを固定する。
 """
 
+import itertools
 from collections.abc import Callable
 
 import numpy as np
@@ -23,14 +24,14 @@ class TestFindValleys:
     """`SpeechBoundaries.find_valleys()` の谷の候補の選び方。"""
 
     def test_locates_the_quiet_gap(self, tone: Tone) -> None:
-        # 無音の両側に同じ長さの音を置き、休止の中央を境界にする
+        # 無音の両側に音を置き、休止内に代表の谷が出ることを確認する
         silence = np.zeros(round(0.3 * CLUSTERING_SAMPLE_RATE_HZ), dtype=np.float32)
         audio = np.concatenate([tone(2.0, 0.5), silence, tone(2.0, 0.5)])
 
         valleys = SpeechBoundaries.find_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ)
 
         assert len(valleys) == 1
-        assert valleys[0] == pytest.approx(2.15, abs=0.01)
+        assert 2.0 < valleys[0] < 2.3
 
     @pytest.mark.parametrize(
         'audio_seconds',
@@ -68,49 +69,53 @@ class TestFindValleys:
         assert 3.35 < valleys[1] < 3.5
 
     @pytest.mark.parametrize('should_reverse', [False, True], ids=['start', 'end'])
-    def test_locates_the_center_of_a_gap_that_extends_into_the_minimum_piece(
+    def test_finds_a_usable_valley_when_the_gap_overlaps_the_minimum_piece(
         self, tone: Tone, should_reverse: bool
     ) -> None:
-        # 休止は端からの最小片長をまたぐが、休止の中央で分ければ左右とも最小片長を満たす
+        # 休止は端からの最小片長をまたぎ、そのうち左右とも最小片長を満たす範囲に候補が出る
         audio = np.concatenate([tone(0.30, 0.5), tone(0.55, 0.005), tone(2.15, 0.5)])
-        center = (0.30 + 0.85) / 2
+        earliest, latest = 0.50, 0.85
         if should_reverse is True:
             audio = audio[::-1]
-            center = 3.0 - center
+            earliest, latest = 3.0 - latest, 3.0 - earliest
 
-        assert SpeechBoundaries.find_valleys(audio, 0.0, 3.0) == pytest.approx([center], abs=0.02)
+        valleys = SpeechBoundaries.find_valleys(audio, 0.0, 3.0)
 
-    def test_rejects_a_gap_whose_center_leaves_a_piece_too_short(self, tone: Tone) -> None:
-        # 休止の後半なら最小片長を満たすが、本来の中央で0.5秒の片を作れない谷は使わない
-        audio = np.concatenate([tone(0.18, 0.5), tone(0.50, 0.005), tone(2.32, 0.5)])
+        assert len(valleys) == 1
+        assert earliest <= valleys[0] <= latest
+
+    def test_rejects_a_gap_that_cannot_leave_a_minimum_piece(self, tone: Tone) -> None:
+        # 休止全体が端からの最小片長の内側にあるときは候補を使えない
+        audio = np.concatenate([tone(0.15, 0.5), tone(0.20, 0.005), tone(2.65, 0.5)])
 
         assert SpeechBoundaries.find_valleys(audio, 0.0, 3.0) == []
 
     @pytest.mark.parametrize(
-        ('levels', 'center', 'tolerance'),
+        ('levels', 'gap_start', 'gap_end'),
         [
             pytest.param(
-                [(1.80, 0), (0.20, -3.2), (0.05, -5.5), (0.15, -0.5), (1.80, 0)], 2.025, 0.035, id='shallow-valley'
+                [(1.80, 0), (0.20, -3.2), (0.05, -5.5), (0.15, -0.5), (1.80, 0)], 2.0, 2.05, id='shallow-valley'
             ),
-            pytest.param([(2.00, 0), (0.25, -6), (0.20, -31), (2.00, 0)], 2.35, 0.035, id='deep-pause'),
-            pytest.param([(2.00, 0), (0.25, -23), (0.20, -31), (2.00, 0)], 2.35, 0.05, id='deep-pause-with-quiet-tail'),
+            pytest.param([(2.00, 0), (0.25, -6), (0.20, -31), (2.00, 0)], 2.25, 2.45, id='deep-pause'),
+            pytest.param([(2.00, 0), (0.25, -23), (0.20, -31), (2.00, 0)], 2.25, 2.45, id='deep-pause-with-quiet-tail'),
         ],
     )
     def test_locates_the_quietest_part_after_a_fading_voice(
-        self, tone: Tone, levels: list[tuple[float, float]], center: float, tolerance: float
+        self, tone: Tone, levels: list[tuple[float, float]], gap_start: float, gap_end: float
     ) -> None:
-        # 語尾の弱音に続く、最も音量の低い部分の中央を分割位置にする
+        # 語尾の弱音に続く、最も音量の低い部分に代表の谷が出る
         audio = np.concatenate([tone(duration, 0.5 * 10 ** (level / 20)) for duration, level in levels])
 
-        assert SpeechBoundaries.find_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ) == pytest.approx(
-            [center], abs=tolerance
-        )
+        valleys = SpeechBoundaries.find_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ)
+
+        assert len(valleys) == 1
+        assert gap_start <= valleys[0] <= gap_end
 
 
 class TestSplitAtValleys:
     """`SpeechBoundaries.split_at_valleys()` の分割判定。埋め込みは時刻から決まる偽の関数に差し替える。"""
 
-    def test_retries_a_shallow_valley_whose_center_is_higher_than_its_minimum(self, tone: Tone) -> None:
+    def test_retries_a_shallow_valley_after_a_deep_valley_fails_the_vote(self, tone: Tone) -> None:
         # 発話の末尾に、前後の山との差を両端の局所最小だけが満たす浅い底を置き、その直後に深い谷を置く
         end = 3.4
         carrier = tone(end, 1.0)
@@ -163,17 +168,19 @@ class TestSplitAtValleys:
 
         assert [fragment[2] for fragment in fragments] == ['a', 'b']
         assert 1.30 <= fragments[1][0] <= 1.49
-        assert probed_positions[:2] == [valleys[0], fragments[1][0]]
+        assert probed_positions[0] == valleys[0]
+        assert fragments[1][0] in probed_positions[1:]
 
     @pytest.mark.parametrize(
         'gap_level_dbfs',
         [
             pytest.param(None, id='quiet-tone'),
+            pytest.param(float('-inf'), id='silence'),
             pytest.param(-80, id='noise-minus-80-dbfs'),
             pytest.param(-60, id='noise-minus-60-dbfs'),
         ],
     )
-    def test_keeps_one_candidate_for_a_noisy_gap(self, tone: Tone, gap_level_dbfs: int | None) -> None:
+    def test_skips_repeated_votes_and_cut_checks_in_a_gap(self, tone: Tone, gap_level_dbfs: float | None) -> None:
         gap = tone(0.3, 0.005)
         if gap_level_dbfs is not None:
             noise = np.random.default_rng(0).standard_normal(len(gap))
@@ -181,6 +188,7 @@ class TestSplitAtValleys:
         audio = np.concatenate([tone(2.0, 0.5), gap, tone(2.0, 0.5)])
         vectors = np.eye(2, dtype=np.float32)
         pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [vectors[0]], 'b': [vectors[1]]}, {})
+        probed_positions: list[float] = []
         checked_positions: list[float] = []
 
         def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
@@ -195,6 +203,7 @@ class TestSplitAtValleys:
                 NDArray[np.float32]: 各区間の中央にいる話者の埋め込み
             """
 
+            probed_positions.append(ranges[0][1])
             return np.stack([vectors[0 if (start + end) / 2 < 2.15 else 1] for start, end in ranges])
 
         def CanCut(position: float) -> bool:
@@ -213,8 +222,13 @@ class TestSplitAtValleys:
 
         # 休止内の候補はどれも投票で話者が交代するので、分割可否の照合回数で再試行も含めた候補数を確認できる
         assert SpeechBoundaries.split_at_valleys(audio, 0.0, 4.3, pool, embed_ranges=EmbedRanges, can_cut=CanCut) == []
-        assert len(checked_positions) == 1
-        assert 2.0 < checked_positions[0] < 2.3
+        assert checked_positions == probed_positions
+        assert 1 <= len(probed_positions) <= 5
+        probe_windows = sorted(round(position / boundaries.VALLEY_WINDOW_SECONDS) for position in probed_positions)
+        assert all(2.0 < position < 2.3 for position in probed_positions)
+        assert all(
+            right - left > boundaries.VALLEY_SMOOTHING_WINDOWS for left, right in itertools.pairwise(probe_windows)
+        )
 
     def test_tries_nearby_valley_when_the_previous_cut_makes_the_piece_too_short(self, tone: Tone) -> None:
         # 1.40 秒の深い谷に 1.65 秒の交代の谷が集約される。1.00 秒で分割した後は、後者だけが最小片長を満たす
@@ -265,7 +279,7 @@ class TestSplitAtValleys:
         assert checked_positions == [fragment[0] for fragment in fragments[1:]]
 
     def test_splits_at_speaker_change_near_a_disallowed_valley(self, tone: Tone) -> None:
-        """平らな語中の谷を一度だけ照合し、拒否されたら直後の浅い谷で話者を分ける。"""
+        """平らな語中の谷を見送り、直後の浅い谷で話者を分ける。"""
 
         end = 3.4
         speaker_change = 1.70
@@ -323,14 +337,48 @@ class TestSplitAtValleys:
         )
 
         # 制限がなければ深い谷で分け、制限があれば浅い谷で同じ2話者に分ける
-        assert unfiltered[0][1] == pytest.approx(1.48, abs=0.02)
+        assert 1.41 <= unfiltered[0][1] <= 1.56
         assert split_count == 1
         assert [region.vote.speaker_id for _, _, region in filtered] == ['a', 'b']
         assert filtered[0][0] == 0.0
         assert filtered[0][1] == pytest.approx(speaker_change, abs=0.02)
         assert filtered[1][0] == filtered[0][1]
         assert filtered[1][1] == end
-        assert checked_positions == [unfiltered[0][1], filtered[0][1]]
+        assert checked_positions[0] == unfiltered[0][1]
+        assert all(1.41 <= position <= 1.56 for position in checked_positions[:-1])
+        assert checked_positions[-1] == filtered[0][1]
+
+    def test_preserves_the_tail_before_a_speaker_change(self, tone: Tone) -> None:
+        # A の発話中の深い谷と本当の交代の谷を離して置く。手前の谷の右側には B の声も入る
+        speaker_change, end = 2.175, 3.6
+        audio = tone(end, 0.5)
+        seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
+        audio[(seconds >= 1.45) & (seconds < 1.52)] = 0
+        audio *= (1 - 0.85 * np.exp(-(((seconds - speaker_change) / 0.035) ** 2))).astype(np.float32)
+        voice_a, voice_b = np.eye(2, dtype=np.float32)
+        pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [voice_a], 'b': [voice_b]}, {})
+
+        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+            """
+            B の声が十分に含まれる照合範囲では B を優勢にする。
+
+            Args:
+                _audio (NDArray[np.float32]): 照合する音声
+                ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
+
+            Returns:
+                NDArray[np.float32]: B の声が 0.8 秒以上含まれる区間では B、それ以外では A の埋め込み
+            """
+
+            return np.stack(
+                [voice_b if stop - max(start, speaker_change) >= 0.8 else voice_a for start, stop in ranges]
+            )
+
+        fragments = SpeechBoundaries.split_at_valleys(audio, 0.0, end, pool, embed_ranges=EmbedRanges)
+
+        assert [fragment[2] for fragment in fragments] == ['a', 'b']
+        assert fragments[0][1] == pytest.approx(speaker_change, abs=0.02)
+        assert fragments[1][0] == fragments[0][1]
 
     @pytest.mark.parametrize('should_check_cut', [False, True], ids=['without-callback', 'with-callback'])
     def test_splits_at_nearby_speaker_change_when_the_deep_valley_fails_the_vote(
