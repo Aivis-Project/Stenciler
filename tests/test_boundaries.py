@@ -23,13 +23,14 @@ class TestFindValleys:
     """`SpeechBoundaries.find_valleys()` の谷の候補の選び方。"""
 
     def test_locates_the_quiet_gap(self, tone: Tone) -> None:
-        # 2 秒の音、0.3 秒のごく小さい音、2 秒の音。谷は中央の 2.0〜2.3 秒にある
-        audio = np.concatenate([tone(2.0, 0.5), tone(0.3, 0.005), tone(2.0, 0.5)])
+        # 無音の両側に同じ長さの音を置き、休止の中央を境界にする
+        silence = np.zeros(round(0.3 * CLUSTERING_SAMPLE_RATE_HZ), dtype=np.float32)
+        audio = np.concatenate([tone(2.0, 0.5), silence, tone(2.0, 0.5)])
 
         valleys = SpeechBoundaries.find_valleys(audio, 0.0, len(audio) / CLUSTERING_SAMPLE_RATE_HZ)
 
         assert len(valleys) == 1
-        assert valleys[0] == pytest.approx(2.15, abs=0.25)
+        assert valleys[0] == pytest.approx(2.15, abs=0.01)
 
     @pytest.mark.parametrize(
         'audio_seconds',
@@ -58,18 +59,18 @@ class TestSplitAtValleys:
     """`SpeechBoundaries.split_at_valleys()` の分割判定。埋め込みは時刻から決まる偽の関数に差し替える。"""
 
     def test_splits_at_speaker_change_near_a_disallowed_valley(self, tone: Tone) -> None:
-        """語中の深い谷を拒否すると、その直後の浅い谷で話者を分ける。"""
+        """平らな語中の谷を一度だけ照合し、拒否されたら直後の浅い谷で話者を分ける。"""
 
         end = 3.4
         speaker_change = 1.70
         audio = tone(end, 0.5)
         seconds = np.arange(len(audio)) / CLUSTERING_SAMPLE_RATE_HZ
-        # 語中の閉鎖と話者の交代を表す谷を、間引きの最小間隔より近くに置く
-        envelope = 1 - 0.99 * np.exp(-(((seconds - 1.48) / 0.04) ** 2))
-        envelope -= 0.85 * np.exp(-(((seconds - speaker_change) / 0.04) ** 2))
-        audio *= envelope.astype(np.float32)
+        # 平らな語中の閉鎖を深い谷にし、近くに別の話者交代の谷を置く
+        audio[(seconds >= 1.41) & (seconds < 1.56)] = 0
+        audio *= (1 - 0.85 * np.exp(-(((seconds - speaker_change) / 0.04) ** 2))).astype(np.float32)
         vectors = np.eye(2, dtype=np.float32)
         pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [vectors[0]], 'b': [vectors[1]]}, {})
+        checked_positions: list[float] = []
 
         def embed_ranges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
@@ -96,6 +97,7 @@ class TestSplitAtValleys:
                 bool: 交代位置から 0.03 秒以内なら True
             """
 
+            checked_positions.append(position)
             return abs(position - speaker_change) < 0.03
 
         ranges = [(0.0, end, -1, SpeakerVote('a', 1.0, 1.0))]
@@ -122,6 +124,7 @@ class TestSplitAtValleys:
         assert filtered[0][1] == pytest.approx(speaker_change, abs=0.02)
         assert filtered[1][0] == filtered[0][1]
         assert filtered[1][1] == end
+        assert checked_positions == pytest.approx([1.48, speaker_change], abs=0.01)
 
     @pytest.mark.parametrize('should_check_cut', [False, True], ids=['without-callback', 'with-callback'])
     def test_splits_at_nearby_speaker_change_when_the_deep_valley_fails_the_vote(

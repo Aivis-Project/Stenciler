@@ -82,6 +82,7 @@ class SpeechBoundaries:
     ) -> list[tuple[float, int]]:
         """
         音量の条件を満たす局所最小を、近接する谷も含めて深い順に返す。
+        同じ深さの局所最小が連続する場合は、中央に最も近い窓を1つ返す。
 
         Args:
             decision_audio (NDArray[np.float32]): 16kHz mono 音声
@@ -111,6 +112,9 @@ class SpeechBoundaries:
         threshold = float(np.median(smoothed)) - VALLEY_DEPTH_DB
         spacing_windows = round(VALLEY_MIN_SPACING_SECONDS / VALLEY_WINDOW_SECONDS)
         candidates: list[tuple[float, int]] = []
+        plateau_start = 0
+        previous_candidate_index = None
+        # 分割に使える窓だけを時系列順に調べ、同じ底で投票や書き起こしを繰り返すのを防ぐ
         for index in range(min_piece_windows, window_count - min_piece_windows):
             if smoothed[index] > threshold:
                 continue
@@ -120,7 +124,18 @@ class SpeechBoundaries:
             right_peak = float(np.max(smoothed[index + 1 : index + 1 + spacing_windows]))
             if min(left_peak, right_peak) - smoothed[index] < VALLEY_DEPTH_DB:
                 continue
-            candidates.append((float(smoothed[index]), index))
+            depth = float(smoothed[index])
+            # 同じ深さの候補窓が隣り合う間は、底の中央を表す候補だけを更新する
+            if (
+                previous_candidate_index is not None
+                and index == previous_candidate_index + 1
+                and depth == candidates[-1][0]
+            ):
+                candidates[-1] = (depth, (plateau_start + index) // 2)
+            else:
+                plateau_start = index
+                candidates.append((depth, index))
+            previous_candidate_index = index
         return sorted(candidates)
 
     @staticmethod
