@@ -10,11 +10,11 @@ from numpy.typing import NDArray
 from transformers import Nemotron3DiarizationForAudioFrameClassification, Nemotron3DiarizationProcessor
 
 from stenciler import logging
-from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ
+from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, AudioSamples
 
 
 type SpeakerActivityProvider = Callable[
-    [NDArray[np.float32], list[float]], tuple[NDArray[np.float32], NDArray[np.int32]]
+    [AudioSamples, list[float]], tuple[NDArray[np.float32], NDArray[np.int32]]
 ]
 
 # 同じ声の発話を塊にまとめる話者ダイアライゼーションモデル (Hugging Face のリポジトリ ID)
@@ -87,7 +87,7 @@ class UnknownVoiceDetection:
 
     @staticmethod
     def detect_unknown_voices(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         ranges: list[tuple[float, float]],
         range_embeddings: NDArray[np.float32],
         manual_anchors: dict[str, list[NDArray[np.float32]]],
@@ -99,7 +99,7 @@ class UnknownVoiceDetection:
         発話区間を同じ声の塊にまとめ、アンカーのどの話者にも似ていない塊を判定する。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             ranges (list[tuple[float, float]]): 発話区間の開始秒・終了秒
             range_embeddings (NDArray[np.float32]): 発話区間ごとの L2 正規化済みの話者埋め込み (ranges と同じ順)
             manual_anchors (dict[str, list[NDArray[np.float32]]]): 話者 ID ごとの手動アンカーの埋め込み
@@ -178,14 +178,14 @@ class UnknownVoiceDetection:
 
     @staticmethod
     def infer_speaker_activity(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         window_start_seconds: list[float],
     ) -> tuple[NDArray[np.float32], NDArray[np.int32]]:
         """
         音声を窓に区切り、窓ごとに独立して 10ms ごとの話者確率を推論する。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             window_start_seconds (list[float]): 窓の開始秒 (昇順、先頭は 0)。窓は次の窓の開始 (最後の窓は音声の末尾) まで
 
         Returns:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Protocol
 
 import numpy as np
 import torch
@@ -11,6 +11,31 @@ from numpy.typing import NDArray
 
 from stenciler import logging
 from stenciler.schemas import AudioEventSegment, RegionPayload, RegionTrust
+
+
+class AudioSamples(Protocol):
+    """長さと連続区間のスライスで 16kHz モノラル波形を提供する音声ソース。"""
+
+    def __len__(self) -> int:
+        """
+        音声全体のサンプル数を返す。
+
+        Returns:
+            int: 1チャンネルあたりのサンプル数
+        """
+        ...
+
+    def __getitem__(self, span: slice, /) -> NDArray[np.float32]:
+        """
+        連続したサンプル範囲の波形を返す。
+
+        Args:
+            span (slice): 取得するサンプル範囲
+
+        Returns:
+            NDArray[np.float32]: 範囲内の 16kHz モノラル波形
+        """
+        ...
 
 
 # anime-speaker-embedding が前提とするサンプリングレート (Hz)
@@ -232,7 +257,7 @@ class SpeakerAssignment:
 
     @staticmethod
     def propose_regions(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         anchor_regions: list[RegionPayload],
         audio_event_segments: list[AudioEventSegment],
         similarity_floor: float = ASSIGN_SIMILARITY_FLOOR,
@@ -248,7 +273,7 @@ class SpeakerAssignment:
         最後に、同一話者の隣接リージョンをひとまとまりの発話へ結合する。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             anchor_regions (list[RegionPayload]): 話者ごとの手動アンカー (既存の選択範囲)
             audio_event_segments (list[AudioEventSegment]): 音響イベント区間一覧 (発話・歌唱・音楽)
             similarity_floor (float): 割当先の話者のアンカーのうち、投票に入った最も近いものとの cosine に課す絶対下限
@@ -741,7 +766,7 @@ class SpeakerAssignment:
 
     @staticmethod
     def build_manual_anchors(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         anchor_regions: list[RegionPayload],
     ) -> dict[str, list[NDArray[np.float32]]]:
         """
@@ -750,7 +775,7 @@ class SpeakerAssignment:
         各アンカーは平均せず個別に保持する。投票がアンカー個々との類似度を集計するので、同一話者でも演技によって埋め込みが変動する幅を1本の平均ベクトルに潰さずに残せる。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             anchor_regions (list[RegionPayload]): 話者ごとの手動アンカー
 
         Returns:
@@ -776,14 +801,14 @@ class SpeakerAssignment:
 
     @staticmethod
     def embed_segments(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         segments: list[AudioEventSegment],
     ) -> NDArray[np.float32]:
         """
         発話区間ごとの埋め込みを一括抽出し、1つの行列にまとめる。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             segments (list[AudioEventSegment]): 発話区間一覧 (長さ0以下の区間は事前に除いておくこと)
 
         Returns:
@@ -796,14 +821,14 @@ class SpeakerAssignment:
 
     @staticmethod
     def embed_ranges(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         ranges: list[tuple[float, float]],
     ) -> NDArray[np.float32]:
         """
         時刻範囲ごとの埋め込みを一括抽出し、1つの行列にまとめる。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             ranges (list[tuple[float, float]]): 開始秒・終了秒の一覧
 
         Returns:
@@ -833,7 +858,7 @@ class SpeakerAssignment:
 
     @staticmethod
     def extract_embedding(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         start_sec: float,
         end_sec: float,
         window_seconds: float = CLUSTER_WINDOW_SECONDS,
@@ -842,7 +867,7 @@ class SpeakerAssignment:
         指定区間から VA embedding を抽出する。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             start_sec (float): 開始時刻
             end_sec (float): 終了時刻
             window_seconds (float): モデルに渡す窓長 (秒)。4秒に満たない区間はゼロ詰めし、長い区間は先頭から窓長ぶんを使う
@@ -861,7 +886,7 @@ class SpeakerAssignment:
 
     @staticmethod
     def crop_window(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         start_sec: float,
         end_sec: float,
         window_seconds: float = CLUSTER_WINDOW_SECONDS,
@@ -870,7 +895,7 @@ class SpeakerAssignment:
         指定区間の波形を、モデルに渡す固定長の窓へ切り出す。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             start_sec (float): 開始時刻
             end_sec (float): 終了時刻
             window_seconds (float): 窓長 (秒)。窓に満たない区間はゼロ詰めし、長い区間は先頭から窓長ぶんを使う

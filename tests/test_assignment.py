@@ -499,3 +499,27 @@ class TestProposeRegionsWithUncertainSegments:
             (2.7, 4.2),
         ]
         assert proposal.review_counts.get('continuity', 0) == 0
+
+
+def test_audio_samples_protocol_supports_range_reader() -> None:
+    """ndarray 以外の範囲読みオブジェクトでも `crop_window()` が同じ波形を返す。"""
+
+    class SliceOnlyAudio:
+        """長さと連続スライスのみを公開する範囲読み音声。"""
+
+        def __init__(self, samples: NDArray[np.float32]) -> None:
+            self._samples = samples
+
+        def __len__(self) -> int:
+            return len(self._samples)
+
+        def __getitem__(self, span: slice, /) -> NDArray[np.float32]:
+            return self._samples[span]
+
+    source = np.linspace(-0.5, 0.5, CLUSTERING_SAMPLE_RATE_HZ * 5, dtype=np.float32)
+    reader = SliceOnlyAudio(source)
+
+    expected = SpeakerAssignment.crop_window(source, 0.5, 3.0)
+    actual = SpeakerAssignment.crop_window(reader, 0.5, 3.0)
+
+    assert np.array_equal(actual, expected)

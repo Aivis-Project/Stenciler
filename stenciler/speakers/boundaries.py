@@ -10,11 +10,12 @@ from stenciler.speakers.assignment import (
     ASSIGN_TRUST_HIGH_MARGIN,
     CLUSTERING_SAMPLE_RATE_HZ,
     AnchorPool,
+    AudioSamples,
     SpeakerAssignment,
 )
 
 
-type RangeEmbeddingProvider = Callable[[NDArray[np.float32], list[tuple[float, float]]], NDArray[np.float32]]
+type RangeEmbeddingProvider = Callable[[AudioSamples, list[tuple[float, float]]], NDArray[np.float32]]
 # 秒を受け取り、その位置で発話を分けてよいかを返す関数。呼び出し側が言語の境界などの知識で、音量の谷だけでは見分けられない切り方を除く
 type CutPositionFilter = Callable[[float], bool]
 
@@ -53,12 +54,12 @@ class SpeechBoundaries:
     """
 
     @staticmethod
-    def find_valleys(decision_audio: NDArray[np.float32], start_sec: float, end_sec: float) -> list[float]:
+    def find_valleys(decision_audio: AudioSamples, start_sec: float, end_sec: float) -> list[float]:
         """
         区間内の音量の谷 (話者境界の候補) を秒で返す。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
 
@@ -78,13 +79,13 @@ class SpeechBoundaries:
 
     @staticmethod
     def _find_valley_candidates(
-        decision_audio: NDArray[np.float32], start_sec: float, end_sec: float
+        decision_audio: AudioSamples, start_sec: float, end_sec: float
     ) -> list[tuple[float, int]]:
         """
         音量の条件を満たす局所最小を、近接する谷も含めて深い順に返す。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
 
@@ -125,13 +126,13 @@ class SpeechBoundaries:
 
     @staticmethod
     def _find_nearby_valleys(
-        decision_audio: NDArray[np.float32], start_sec: float, end_sec: float, valleys: list[float]
+        decision_audio: AudioSamples, start_sec: float, end_sec: float, valleys: list[float]
     ) -> dict[float, list[float]]:
         """
         間引かれた谷を、間引く原因となった最も深い谷ごとに求める。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
             valleys (list[float]): 間引き後に残った谷の時刻
@@ -157,7 +158,7 @@ class SpeechBoundaries:
 
     @staticmethod
     def split_at_valleys(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         start_sec: float,
         end_sec: float,
         pool: AnchorPool,
@@ -170,7 +171,7 @@ class SpeechBoundaries:
         発話区間を、話者が切り替わる谷で分割する。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             start_sec (float): 区間の開始秒
             end_sec (float): 区間の終了秒
             pool (AnchorPool): 話者の投票に使うアンカー集合

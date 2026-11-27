@@ -3,10 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-import numpy as np
-from numpy.typing import NDArray
-
-from stenciler.speakers.assignment import AnchorPool, SegmentAssignment, SpeakerAssignment
+from stenciler.speakers.assignment import AnchorPool, AudioSamples, SegmentAssignment, SpeakerAssignment
 from stenciler.speakers.boundaries import CutPositionFilter, RangeEmbeddingProvider, SpeechBoundaries
 
 
@@ -80,7 +77,7 @@ class SpeakerRegionJudgement:
 
     @staticmethod
     def judge(
-        decision_audio: NDArray[np.float32],
+        decision_audio: AudioSamples,
         ranges: list[tuple[float, float, int, SpeakerVote]],
         pool: AnchorPool | None,
         competitor_ids: frozenset[str],
@@ -97,7 +94,7 @@ class SpeakerRegionJudgement:
         谷で分けた区間にも全体の投票と同じ条件を課し、前後が同じ話者の短い発話を文脈から決める。
 
         Args:
-            decision_audio (NDArray[np.float32]): 16kHz mono 音声
+            decision_audio (AudioSamples): 16kHz mono 音声 (ndarray または範囲読み対応ソース)
             ranges (list[tuple[float, float, int, SpeakerVote]]): 開始秒・終了秒・全体投票での index・投票結果
             pool (AnchorPool | None): 断片の投票に使うアンカー集合
             competitor_ids (frozenset[str]): 未登録の話者を代表する競合種の ID
