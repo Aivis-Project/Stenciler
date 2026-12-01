@@ -1,16 +1,40 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal, Protocol
 
 import numpy as np
 import torch
-from anime_speaker_embedding import AnimeSpeakerEmbedding
 from numpy.typing import NDArray
 
 from stenciler import logging
 from stenciler.schemas import AudioEventSegment, RegionPayload, RegionTrust
+
+
+# anime_speaker_embedding が依存する speechbrain は、最初の import 時に既定の調整 (speechbrain.utils.quirks の allow_tf32) として
+# torch.backends.cuda.matmul.allow_tf32 と torch.backends.cudnn.allow_tf32 を True に書き換える
+# この設定はプロセス全体に効くので、Stenciler を import しただけで呼び出し側のほかの GPU 推論の float32 の精度が変わってしまう
+# そこで speechbrain が調整の適用前に読む環境変数 SB_DISABLE_QUIRKS に allow_tf32 を加え、TF32 の設定に一度も触れさせない
+## PyTorch の設定を import の前後で控えて戻す方法は、新しい API (fp32_precision) で設定したプロセスでは旧 API の読み出しが例外になり、
+## 書き換えから戻すまでの間はほかのスレッドから書き換わった値が見えるので採らない
+## 呼び出し側がすでに SB_DISABLE_QUIRKS で止めている調整は、そのまま残して allow_tf32 だけを加える
+## speechbrain が調整を適用するのは最初の import の1回だけなので、それより前に speechbrain を読み込んだプロセスには効かない
+## 環境変数はプロセスに残すと呼び出し側が後で起動する子プロセスにも引き継がれるので、import が成功しても失敗しても元の値へ戻す
+_sb_disable_quirks_before_import = os.environ.get('SB_DISABLE_QUIRKS')
+_disabled_speechbrain_quirks = [name for name in (_sb_disable_quirks_before_import or '').split(',') if name != '']
+if 'allow_tf32' not in _disabled_speechbrain_quirks:
+    os.environ['SB_DISABLE_QUIRKS'] = ','.join([*_disabled_speechbrain_quirks, 'allow_tf32'])
+try:
+    from anime_speaker_embedding import AnimeSpeakerEmbedding
+finally:
+    # import の前に未設定だった環境変数は消し、設定されていた値はそのまま戻す
+    if _sb_disable_quirks_before_import is None:
+        os.environ.pop('SB_DISABLE_QUIRKS', None)
+    else:
+        os.environ['SB_DISABLE_QUIRKS'] = _sb_disable_quirks_before_import
+    del _sb_disable_quirks_before_import, _disabled_speechbrain_quirks
 
 
 class AudioSamples(Protocol):
