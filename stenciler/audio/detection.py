@@ -7,6 +7,7 @@ from typing import Any, cast
 import kaldi_native_fbank as knf
 import numpy as np
 import torch
+import torchaudio.compliance.kaldi as torchaudio_kaldi
 from fireredvad import FireRedAed, FireRedAedConfig, FireRedVad, FireRedVadConfig
 from fireredvad.core.audio_feat import AudioFeat
 from huggingface_hub import snapshot_download
@@ -64,9 +65,18 @@ SPEECH_BOUNDARY_MAX_EXTENSION_SECONDS = 1.5
 ## 窓ごとの平均は窓の中だけで閉じた計算なので、区切り方を変えても値は変わらない
 SPEECH_BOUNDARY_RMS_CHUNK_WINDOWS = 60000
 
-# 検出器の特徴量抽出へ一度に渡すサンプル数 (16kHz で 60 秒)
-# 特徴量抽出器は波形を Python のリストで受け取るので、全長を一度に渡すとサンプル数に比例した巨大なリストができる
+# CPU で検出器の特徴量を求めるときに、fbank へ一度に渡すサンプル数 (16kHz で 60 秒)
+# fbank は渡した波形の float32 の複製と出来上がったフレームを内部に持つので、全長を一度に渡すとサンプル数に比例したメモリを使う
 FEATURE_CHUNK_SAMPLES = 16000 * 60
+
+# GPU で検出器の特徴量を求めるときに、一度に計算するフレーム数 (10ms シフトで 60 秒)
+# fbank の計算は窓を切り出したフレームの行列と FFT の結果を float64 でフレーム数に比例して確保し、1 フレームあたり十数 KB の作業領域を使う
+# 長い音声でも作業領域がこの単位 (100MB 前後) で頭打ちになるようにする。GPU では区切りごとの起動の手間は計算時間に比べて小さい
+GPU_FEATURE_CHUNK_FRAMES = 100 * 60
+
+# torchaudio の Kaldi 互換 fbank が対応する窓の種類
+# kaldi_native_fbank はこれ以外 (hann・sine) も扱えるので、それらの設定の検出器は CPU の fbank で特徴量を求める
+TORCHAUDIO_KALDI_WINDOW_TYPES = ('hamming', 'hanning', 'povey', 'rectangular', 'blackman')
 
 # 波形を int16 PCM 相当へ変換するときに一度に処理するサンプル数
 # 全長の一時配列を何本も作らないよう、この単位で変換して出力先へ書き込む
@@ -78,13 +88,14 @@ class FireRedFeatureExtraction:
     FireRedVAD の検出器 (FireRedAed / FireRedVad) が使う fbank 特徴量と CMVN を、全長の波形を一度に展開せずに求める。
     """
 
-    def __init__(self, audio_feat: AudioFeat) -> None:
+    def __init__(self, audio_feat: AudioFeat, use_gpu: bool) -> None:
         """
         Args:
             audio_feat (AudioFeat): 検出器が読み込み時に組み立てた特徴量抽出器。fbank の設定と CMVN の統計量を引き継ぐ
+            use_gpu (bool): 検出器が GPU で推論するか。True なら特徴量も GPU で求め、GPU 上のテンソルのまま返す
         """
 
-        # fbank の設定 (kaldi_native_fbank.FbankOptions)。extract() が OnlineFbank を作るたびに使う
+        # fbank の設定 (kaldi_native_fbank.FbankOptions)。extract() が OnlineFbank を作るたびと、GPU での計算の引数に使う
         # 検出器の読み込み時に組み立てた設定をそのまま使い、特徴量の定義を検出器の研究実装と揃える
         self.fbank_options = audio_feat.fbank.opts
         # CMVN の平均と逆標準偏差 (float64)。extract() が fbank 特徴量の正規化に使う。CMVN を使わない検出器では None
@@ -93,24 +104,58 @@ class FireRedFeatureExtraction:
         if audio_feat.cmvn is not None:
             self.cmvn_means = audio_feat.cmvn.means
             self.cmvn_inverse_std_variances = audio_feat.cmvn.inverse_std_variances
+        # 特徴量を GPU で求めるか。extract() が計算の経路を選ぶのに使う
+        # torchaudio の Kaldi 互換 fbank は Kaldi の mel 尺度と一部の窓の種類だけを実装しているので、
+        # 研究実装の設定がそれ以外 (librosa 互換・HTK 互換の mel・hann などの窓) なら CPU の fbank で求める
+        # GPU での区切り方は端を切り捨てるフレーム分割 (snip_edges) を前提にしているので、端を折り返す設定も CPU で求める
+        mel_options = self.fbank_options.mel_opts
+        self.use_gpu = (
+            use_gpu is True
+            and bool(mel_options.is_librosa) is False
+            and bool(mel_options.htk_mode) is False
+            and self.fbank_options.frame_opts.window_type in TORCHAUDIO_KALDI_WINDOW_TYPES
+            and bool(self.fbank_options.frame_opts.snip_edges) is True
+        )
 
     def extract(self, audio: NDArray[np.int16]) -> tuple[torch.Tensor, float]:
         """
         16kHz の int16 PCM 波形から、検出器へ渡す特徴量を求める。
 
         検出器の研究実装は全長の波形を Python のリストへ変換して fbank に渡し、フレームを1つずつ配列にしてから積み上げ、CMVN を float64 の全長の配列で計算する。
-        長い音声ではこの中間データが音声の何十倍ものメモリになるので、波形を FEATURE_CHUNK_SAMPLES ずつ同じ fbank に渡し、出来上がったフレームを取り出しては捨てる。
+        長い音声ではこの中間データが音声の何十倍ものメモリになるので、波形を区切って計算し、出来上がったフレームを取り出しては捨てる。
         fbank は各フレームを自分の窓の中のサンプルだけから計算し、CMVN もフレームごとの計算なので、区切って求めても研究実装と同じ値になる。
 
         Args:
             audio (NDArray[np.int16]): 16kHz mono の int16 PCM 波形
 
         Returns:
-            tuple[torch.Tensor, float]: (フレーム数, mel のビン数) の float32 特徴量と、音声の長さ (秒)
+            tuple[torch.Tensor, float]: (フレーム数, mel のビン数) の float32 特徴量と、音声の長さ (秒)。GPU で求めた場合は GPU 上のテンソル
+        """
+
+        duration_sec = audio.shape[0] / AudioIO.MODEL_SAMPLE_RATE_HZ
+        if self.use_gpu is True:
+            # 同じ GPU をほかの処理が使っていて VRAM が足りないときは、検出を止めずに CPU の fbank で求め直す
+            # GPU の計算の途中で確保した一時テンソルは、例外が持つ _extract_on_gpu() のフレームとともに except 節を抜けた時点で手放される
+            try:
+                return self._extract_on_gpu(audio), duration_sec
+            except torch.cuda.OutOfMemoryError:
+                logging.warning('GPU ran out of memory while extracting detection features. Falling back to CPU.')
+            # 手放した一時テンソルの領域を PyTorch のキャッシュから GPU へ返し、後に続く検出器の推論が使えるようにする
+            torch.cuda.empty_cache()
+        return self._extract_on_cpu(audio), duration_sec
+
+    def _extract_on_cpu(self, audio: NDArray[np.int16]) -> torch.Tensor:
+        """
+        kaldi_native_fbank で特徴量を求める。研究実装と同じ fbank を使うので、値は研究実装と完全に一致する。
+
+        Args:
+            audio (NDArray[np.int16]): 16kHz mono の int16 PCM 波形
+
+        Returns:
+            torch.Tensor: (フレーム数, mel のビン数) の float32 特徴量
         """
 
         sample_rate = AudioIO.MODEL_SAMPLE_RATE_HZ
-        duration_sec = audio.shape[0] / sample_rate
 
         # 研究実装と同じく、推論時はディザを掛けない
         self.fbank_options.frame_opts.dither = 0.0
@@ -121,23 +166,117 @@ class FireRedFeatureExtraction:
         feature_chunks: list[NDArray[np.float32]] = []
         read_frame_count = 0
         for chunk_start in range(0, audio.shape[0], FEATURE_CHUNK_SAMPLES):
-            fbank.accept_waveform(sample_rate, audio[chunk_start : chunk_start + FEATURE_CHUNK_SAMPLES].tolist())
+            # fbank は 1 次元の float32 の配列をそのまま受け取れる
+            # 研究実装のように Python のリストへ変換すると、サンプルごとに Python の数値オブジェクトを作る分だけ遅くなる
+            # int16 の値は float32 で誤差なく表せるので、リストを経由した場合と同じ値が fbank に渡る
+            ## kaldi_native_fbank の型スタブは引数を List[float] と書いているが、拡張モジュールの実際の引数は数値の Sequence で、
+            ## NumPy の配列も受け付ける (OnlineFbank.accept_waveform.__doc__ のシグネチャを参照)。スタブとの食い違いだけを抑止する
+            fbank.accept_waveform(
+                sample_rate,
+                audio[chunk_start : chunk_start + FEATURE_CHUNK_SAMPLES].astype(np.float32),  # pyright: ignore[reportArgumentType]
+            )
             ready_frame_count = fbank.num_frames_ready
             if ready_frame_count == read_frame_count:
                 continue
-            frames = np.stack([fbank.get_frame(index) for index in range(read_frame_count, ready_frame_count)])
+            # fbank はフレームを1つずつしか返さないので、返ったリストから一度に float32 の行列を作る
+            frames = np.array(
+                [fbank.get_frame(index) for index in range(read_frame_count, ready_frame_count)], dtype=np.float32
+            )
             fbank.pop(ready_frame_count - read_frame_count)
             read_frame_count = ready_frame_count
 
             # CMVN は研究実装と同じく float64 で計算し、最後に float32 へ丸める
             if self.cmvn_means is not None and self.cmvn_inverse_std_variances is not None:
                 frames = ((frames - self.cmvn_means) * self.cmvn_inverse_std_variances).astype(np.float32)
-            feature_chunks.append(frames.astype(np.float32, copy=False))
+            feature_chunks.append(frames)
 
         # フレームが1つも取れない短い入力は、研究実装と同じく (0, mel のビン数) の特徴量にする
         if len(feature_chunks) == 0:
-            return torch.zeros((0, self.fbank_options.mel_opts.num_bins), dtype=torch.float32), duration_sec
-        return torch.from_numpy(np.concatenate(feature_chunks)), duration_sec
+            return torch.zeros((0, self.fbank_options.mel_opts.num_bins), dtype=torch.float32)
+        return torch.from_numpy(np.concatenate(feature_chunks))
+
+    def _extract_on_gpu(self, audio: NDArray[np.int16]) -> torch.Tensor:
+        """
+        torchaudio の Kaldi 互換 fbank で、特徴量を GPU 上で求める。
+
+        研究実装の fbank は float32 の FFT で計算するので、FFT の実装が違う GPU では丸め誤差の分だけ値がずれる。
+        ずれが大きくなるのは、音量の大きいフレームの中でごく弱い帯域で、FFT の丸め誤差が帯域のパワーに対して相対的に大きくなるためである。
+        GPU では float64 で計算して丸め誤差を研究実装より小さく抑え、検出器の出力する区間が CPU で求めた場合と揃うようにする。
+        計算は GPU_FEATURE_CHUNK_FRAMES フレームずつ行う。各フレームは自分の窓の中のサンプルだけから計算されるので、
+        区切りの前後のフレームに要る範囲の波形を重ねて渡せば、区切らずに計算した場合とフレームの数も値も変わらない。
+
+        Args:
+            audio (NDArray[np.int16]): 16kHz mono の int16 PCM 波形
+
+        Returns:
+            torch.Tensor: GPU 上の (フレーム数, mel のビン数) の float32 特徴量
+        """
+
+        frame_options = self.fbank_options.frame_opts
+        mel_options = self.fbank_options.mel_opts
+        device = torch.device('cuda')
+
+        # フレームの窓の長さとずらし幅 (サンプル数) から、端を切り捨てるフレーム分割 (snip_edges) でのフレーム数を求める
+        # 窓の長さに満たない入力からはフレームが1つも取れない
+        window_samples = int(frame_options.samp_freq * frame_options.frame_length_ms / 1000)
+        shift_samples = int(frame_options.samp_freq * frame_options.frame_shift_ms / 1000)
+        frame_count = 0 if audio.shape[0] < window_samples else 1 + (audio.shape[0] - window_samples) // shift_samples
+        if frame_count == 0:
+            return torch.zeros((0, mel_options.num_bins), dtype=torch.float32, device=device)
+
+        # CMVN の統計量は研究実装と同じく float64 のまま GPU へ置く
+        cmvn_means: torch.Tensor | None = None
+        cmvn_inverse_std_variances: torch.Tensor | None = None
+        if self.cmvn_means is not None and self.cmvn_inverse_std_variances is not None:
+            cmvn_means = torch.from_numpy(self.cmvn_means).to(device=device, dtype=torch.float64)
+            cmvn_inverse_std_variances = torch.from_numpy(self.cmvn_inverse_std_variances).to(
+                device=device, dtype=torch.float64
+            )
+
+        # 出力先を先に確保し、区切りごとの結果を書き込む。区切りの結果を連結すると、連結の間だけ出力の2倍のメモリを使うため
+        # 対数エネルギーを使う設定 (use_energy) では、mel のビンに加えてエネルギーの列が1つ増える
+        feature_dimension = mel_options.num_bins + (1 if bool(self.fbank_options.use_energy) is True else 0)
+        features = torch.empty((frame_count, feature_dimension), dtype=torch.float32, device=device)
+        for chunk_start_frame in range(0, frame_count, GPU_FEATURE_CHUNK_FRAMES):
+            chunk_end_frame = min(frame_count, chunk_start_frame + GPU_FEATURE_CHUNK_FRAMES)
+            # 区切りの最初のフレームの窓の先頭から、最後のフレームの窓の末尾までの波形を渡す
+            sample_start = chunk_start_frame * shift_samples
+            sample_end = (chunk_end_frame - 1) * shift_samples + window_samples
+            waveform = torch.from_numpy(audio[sample_start:sample_end]).to(device=device, dtype=torch.float64)
+
+            # 研究実装の fbank の設定をそのまま引数にする。推論時はディザを掛けない
+            chunk_features = torchaudio_kaldi.fbank(
+                waveform.unsqueeze(0),
+                blackman_coeff=frame_options.blackman_coeff,
+                dither=0.0,
+                energy_floor=self.fbank_options.energy_floor,
+                frame_length=frame_options.frame_length_ms,
+                frame_shift=frame_options.frame_shift_ms,
+                high_freq=mel_options.high_freq,
+                htk_compat=bool(self.fbank_options.htk_compat),
+                low_freq=mel_options.low_freq,
+                num_mel_bins=mel_options.num_bins,
+                preemphasis_coefficient=frame_options.preemph_coeff,
+                raw_energy=bool(self.fbank_options.raw_energy),
+                remove_dc_offset=bool(frame_options.remove_dc_offset),
+                round_to_power_of_two=bool(frame_options.round_to_power_of_two),
+                sample_frequency=frame_options.samp_freq,
+                snip_edges=True,
+                use_energy=bool(self.fbank_options.use_energy),
+                use_log_fbank=bool(self.fbank_options.use_log_fbank),
+                use_power=bool(self.fbank_options.use_power),
+                vtln_high=mel_options.vtln_high,
+                vtln_low=mel_options.vtln_low,
+                window_type=frame_options.window_type,
+            )
+            del waveform
+
+            # CMVN は研究実装と同じく float64 で計算し、最後に float32 へ丸める
+            if cmvn_means is not None and cmvn_inverse_std_variances is not None:
+                chunk_features = (chunk_features - cmvn_means) * cmvn_inverse_std_variances
+            features[chunk_start_frame:chunk_end_frame] = chunk_features.to(torch.float32)
+            del chunk_features
+        return features
 
 
 class AudioEventDetection:
@@ -146,23 +285,33 @@ class AudioEventDetection:
     """
 
     @staticmethod
-    def detect_segments(audio: NDArray[np.float32], sample_rate: int) -> list[AudioEventSegment]:
+    def detect_segments(
+        audio: NDArray[np.float32],
+        sample_rate: int,
+        is_loudness_normalized: bool = False,
+    ) -> list[AudioEventSegment]:
         """
         FireRedAed で発話・歌唱・音楽の区間を検出する。
 
         検出は常にファイル全体を目標ラウドネスへ揃えた波形に対して行う。
         小さく録れた音源でも検出器へ同じ水準の入力を渡すためで、このゲインは検出のためだけに使い呼び出し側の音声には影響しない。
+        呼び出し側がすでにファイル全体を目標ラウドネス (AudioPreprocessing.TARGET_LOUDNESS_LUFS) へ揃えた波形を持っている場合は、is_loudness_normalized を True にすると、ここでの測定と調整を省く。
+        長い音声ではラウドネスの測定に時間とメモリを使うので、同じ調整を2回行わないためである。
+        16kHz 以外の入力は省いた場合もリサンプルする。リサンプルでラウドネスはわずかに変わるが、その差は調整し直さない。
 
         Args:
             audio (NDArray[np.float32]): mono 音声
             sample_rate (int): 入力サンプリング周波数
+            is_loudness_normalized (bool): audio がすでにファイル全体を目標ラウドネスへ揃えた波形か。True ならラウドネスの調整を省く
 
         Returns:
             list[AudioEventSegment]: 音響イベント区間一覧 (時系列順)
         """
 
         decision_audio = AudioIO.resample_for_model(audio, sample_rate)
-        decision_audio = AudioPreprocessing.normalize_loudness(decision_audio, AudioIO.MODEL_SAMPLE_RATE_HZ)
+        # 呼び出し側が目標ラウドネスへ揃え済みなら、同じ調整を繰り返さない
+        if is_loudness_normalized is False:
+            decision_audio = AudioPreprocessing.normalize_loudness(decision_audio, AudioIO.MODEL_SAMPLE_RATE_HZ)
 
         # FireRedAed の研究実装に合わせ、16kHz float32 を int16 PCM 相当に変換して渡す
         # 全長の float32 の一時配列を作らないよう、区切って変換しながら int16 の出力先へ書き込む
@@ -611,7 +760,7 @@ class AudioEventDetection:
         )
         detector = FireRedAed.from_pretrained(str(model_dir), config)
         # 特徴量抽出だけを、同じ値を少ないメモリで求める実装へ差し替える (理由は FireRedFeatureExtraction を参照)
-        detector.audio_feat = FireRedFeatureExtraction(detector.audio_feat)
+        detector.audio_feat = FireRedFeatureExtraction(detector.audio_feat, use_gpu=config.use_gpu)
         return detector
 
     @staticmethod
@@ -642,5 +791,5 @@ class AudioEventDetection:
         )
         detector = FireRedVad.from_pretrained(str(model_dir), config)
         # 音響イベント検出器と同じく、特徴量抽出を同じ値を少ないメモリで求める実装へ差し替える
-        detector.audio_feat = FireRedFeatureExtraction(detector.audio_feat)
+        detector.audio_feat = FireRedFeatureExtraction(detector.audio_feat, use_gpu=config.use_gpu)
         return detector
