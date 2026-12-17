@@ -8,6 +8,7 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
+from stenciler.speakers.assignment import AudioSamples
 from stenciler.speakers.voices import UnknownVoiceDetection, UnknownVoiceMap
 
 
@@ -66,7 +67,7 @@ class TestUnknownVoiceMap:
         audio = np.zeros(16_000, dtype=np.float32)
 
         def infer_activity(
-            decision_audio: NDArray[np.float32], window_starts: list[float]
+            decision_audio: AudioSamples, window_starts: list[float]
         ) -> tuple[NDArray[np.float32], NDArray[np.int32]]:
             assert decision_audio is audio
             assert window_starts == [0.0]

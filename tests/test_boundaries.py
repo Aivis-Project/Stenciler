@@ -11,7 +11,7 @@ import pytest
 from numpy.typing import NDArray
 
 from stenciler.speakers import boundaries
-from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, AnchorPool, SpeakerAssignment
+from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, AnchorPool, AudioSamples, SpeakerAssignment
 from stenciler.speakers.boundaries import SpeechBoundaries
 from stenciler.speakers.judgement import SpeakerRegionJudgement, SpeakerVote
 from tests.conftest import unit
@@ -146,12 +146,12 @@ class TestSplitAtValleys:
         pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [voice_a], 'b': [voice_b]}, {})
         probed_positions: list[float] = []
 
-        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def EmbedRanges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             深い谷の前後では同じ話者が優勢になり、浅い谷でのみ話者が交代する埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -191,12 +191,12 @@ class TestSplitAtValleys:
         probed_positions: list[float] = []
         checked_positions: list[float] = []
 
-        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def EmbedRanges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             休止の中央を挟んで話者が交代する音声の埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -243,12 +243,12 @@ class TestSplitAtValleys:
         )
         checked_positions: list[float] = []
 
-        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def EmbedRanges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             各区間の中央にいる話者の埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -291,12 +291,12 @@ class TestSplitAtValleys:
         pool = AnchorPool(np.zeros((0, 3), dtype=np.float32), {'a': [voice_a], 'b': [voice_b], 'c': [voice_c]}, {})
         left_ranges: list[tuple[float, float]] = []
 
-        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def EmbedRanges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             最初の交代をまたぐ照合範囲では、A と B の特徴が混ざった埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -331,12 +331,12 @@ class TestSplitAtValleys:
         left_ranges: list[tuple[float, float]] = []
         checked_positions: list[float] = []
 
-        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def EmbedRanges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             休止を挟んで異なる話者の埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -381,12 +381,12 @@ class TestSplitAtValleys:
         pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [vectors[0]], 'b': [vectors[1]]}, {})
         checked_positions: list[float] = []
 
-        def embed_ranges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def embed_ranges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             各区間の中央にいる話者の埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -447,12 +447,12 @@ class TestSplitAtValleys:
         voice_a, voice_b = np.eye(2, dtype=np.float32)
         pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [voice_a], 'b': [voice_b]}, {})
 
-        def EmbedRanges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def EmbedRanges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             B の声が十分に含まれる照合範囲では B を優勢にする。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -486,12 +486,12 @@ class TestSplitAtValleys:
         pool = AnchorPool(np.zeros((0, 2), dtype=np.float32), {'a': [voice_a], 'b': [voice_b]}, {})
         checked_positions: list[float] = []
 
-        def embed_ranges(_audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def embed_ranges(_audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             """
             話者交代をまたぐ片では、両話者の特徴が混ざった埋め込みを返す。
 
             Args:
-                _audio (NDArray[np.float32]): 照合する音声
+                _audio (AudioSamples): 照合する音声
                 ranges (list[tuple[float, float]]): 照合する区間の開始秒と終了秒
 
             Returns:
@@ -582,7 +582,7 @@ class TestSplitAtValleys:
         vectors = np.eye(2, dtype=np.float32)
         end = len(two_speaker_audio) / CLUSTERING_SAMPLE_RATE_HZ
 
-        def embed_ranges(audio: NDArray[np.float32], ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
+        def embed_ranges(audio: AudioSamples, ranges: list[tuple[float, float]]) -> NDArray[np.float32]:
             assert audio is two_speaker_audio
             return np.stack([vectors[0 if (start + end) / 2 < 2.15 else 1] for start, end in ranges])
 
