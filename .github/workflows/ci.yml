@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  server:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Python のバージョンごとにジョブを分けると macOS Runner が同時に複数要求され、割り当て待ちのまま中止されてしまう
+        # OS ごとに1つのジョブでテストする構成とすることで、取得失敗リスクの高い macOS Runner を1つに抑える
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --locked --python 3.13
+
+      - name: Lint and check types
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+          uv run --no-sync pyright
+
+      - name: Run tests
+        run: |
+          uv pip check
+          uv run --no-sync pytest -v -rfE --tb=long
+
+  client:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: stenciler-client
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+          cache: "yarn"
+          cache-dependency-path: stenciler-client/yarn.lock
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Check types and lint
+        run: |
+          yarn typecheck
+          yarn lint
