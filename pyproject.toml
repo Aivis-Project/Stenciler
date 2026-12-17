@@ -35,6 +35,10 @@ dev = [
     "taskipy>=1.14.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/Aivis-Project/Stenciler"
+Source = "https://github.com/Aivis-Project/Stenciler"
+
 [project.scripts]
 stenciler = "stenciler.__main__:cli"
 
@@ -47,7 +51,7 @@ typecheck = "pyright"
 test = "pytest"
 
 [build-system]
-requires = ["uv_build>=0.11.24,<0.12.0"]
+requires = ["uv_build>=0.13.0,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv]

@@ -13,9 +13,7 @@ from stenciler import logging
 from stenciler.speakers.assignment import CLUSTERING_SAMPLE_RATE_HZ, AudioSamples
 
 
-type SpeakerActivityProvider = Callable[
-    [AudioSamples, list[float]], tuple[NDArray[np.float32], NDArray[np.int32]]
-]
+type SpeakerActivityProvider = Callable[[AudioSamples, list[float]], tuple[NDArray[np.float32], NDArray[np.int32]]]
 
 # 同じ声の発話を塊にまとめる話者ダイアライゼーションモデル (Hugging Face のリポジトリ ID)
 # 10ms ごとに最大 8 人ぶんの話者確率を出す。話者の名前は分からないが、話者埋め込みを区間ごとに比べるより同じ声のまとまりを安定して捉える
