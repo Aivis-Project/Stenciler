@@ -6,6 +6,9 @@ readme = "Readme.md"
 license = "MIT"
 license-files = ["License.txt"]
 requires-python = ">=3.13,<3.14"
+authors = [
+    { name = "tsukumi", email = "tsukumijima@users.noreply.github.com" },
+]
 dependencies = [
     "anime-speaker-embedding",
     "fastapi",
@@ -124,11 +127,14 @@ venvPath = "."
 venv = ".venv"
 typeCheckingMode = "strict"
 pythonPlatform = "All"
+# インクルードするパッケージパス
+include = [
+    "stenciler/",
+    "tests/",
+]
 # 除外するパス
 exclude = [
-    "**/node_modules",
     "**/__pycache__",
-    "**/.*",
     "**/.venv",
 ]
 # Pyright/Pylance の型チェックのうち、いくつかのエラー報告を抑制する
