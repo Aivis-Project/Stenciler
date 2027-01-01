@@ -1,6 +1,6 @@
 [project]
 name = "stenciler"
-version = "0.1.0"
+version = "1.0.0"
 description = "Stenciler: A browser-based DAW UI designed for marking the intervals of each speaker's utterances in audio"
 readme = "Readme.md"
 license = "MIT"

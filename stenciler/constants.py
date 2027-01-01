@@ -3,7 +3,7 @@ from typing import Any
 
 
 # バージョン
-VERSION = '0.1.0'
+VERSION = '1.0.0'
 
 # ベースディレクトリ
 BASE_DIR = Path(__file__).resolve().parent.parent
